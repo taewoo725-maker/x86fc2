@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.COM binary
+*.OVL binary
+*.FNT binary

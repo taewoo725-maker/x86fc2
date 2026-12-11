@@ -1,0 +1,7 @@
+ROWS	equ 11
+GSZ	equ 22
+LGS	equ 10
+HGS	equ 11
+LATOFS	equ 99
+HANOFS	equ 5749
+HADV	equ 10
