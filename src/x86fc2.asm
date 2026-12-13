@@ -15,6 +15,7 @@ F_SEEK	equ	4Ah
 F_GETCD	equ	59h
 F_LOGIN	equ	18h
 F_DEFER	equ	64h
+F_DEFAB	equ	63h
 F_CREATE	equ	44h
 F_WRITE	equ	49h
 F_DELETE	equ	4Dh
@@ -56,7 +57,9 @@ PW	equ	249
 PX0	equ	4
 PX1	equ	259
 NROW	equ	13
-PITCH	equ	11
+PITCH	equ	11		; row pitch in 212 lines
+IPITCH	equ	13		; row pitch in 424 (interlace): two blank lines between rows
+INROW	equ	28		; rows in 424
 ROW0	equ	PY+27
 MAXE	equ	188
 ESZ	equ	20
@@ -99,7 +102,7 @@ st_fo:	ld	a,0FFh
 	ld	(actp),a
 	ld	(kinv),a
 	ld	(smode),a
-	ld	(theme),a
+	ld	(kd_pr),a
 	ld	de,disk_err
 	ld	c,F_DEFER
 	call	BDOS
@@ -526,14 +529,14 @@ scr_init:
 	ld	c,21
 	xor	a
 	call	vr
+	ld	c,1
+	ld	a,20h			; display off: VRAM still holds the DOS screen tables and the old panels
+	call	vr
 	ld	c,20
 	ld	a,19h
 	call	vr
 	ld	c,0
 	ld	a,0Ah
-	call	vr
-	ld	c,1
-	ld	a,60h
 	call	vr
 	ld	c,2
 	ld	a,1Fh
@@ -566,19 +569,39 @@ scr_init:
 	ld	hl,100
 	ld	(my),hl
 	call	set_pal
+; clear the screen and say that the folders are being read (big folders take long), then display on
+	ld	a,C_BG
+	ld	(fcol),a
+	ld	hl,(v_ht)
+	ld	(fh8),hl
+	ld	hl,0
+	ld	de,0
+	ld	bc,512
+	call	rcxh
+	ld	a,C_TX
+	ld	(tcol),a
+	ld	hl,190
+	ld	(tx),hl
+	ld	hl,(v_ht)
+	srl	h
+	rr	l
+	ld	(ty),hl
+	ld	hl,s_wait
+	call	puts
+	di
+	ld	c,1
+	ld	a,60h
+	call	vr
+	ei
 	ret
 
-; palette 0..15 (the theme picks the table); the extended palette mode (R#20 bit 4) is already on
+; palette 0..15 ; the extended palette mode (R#20 bit 4) is already on
 set_pal:	di
 	ld	c,16
 	xor	a
 	call	vr
 	ld	hl,pal5
-	ld	a,(theme)
-	or	a
-	jr	z,sp0
-	ld	hl,pal5l
-sp0:	ld	b,48
+	ld	b,48
 sp1:	ld	a,(hl)
 	out	(9Ah),a
 	inc	hl
@@ -1330,12 +1353,11 @@ pi1:	ld	a,(hl)
 
 ; read both panels, put the cursor on the restored names (rn0/rn1)
 panels_read:
+	call	read_both
 	ld	ix,pan0
-	call	readdir
 	ld	hl,rn0
 	call	rs_find
 	ld	ix,pan1
-	call	readdir
 	ld	hl,rn1
 rs_find:
 	ld	a,(hl)
@@ -1346,7 +1368,104 @@ rs_find:
 	ldir
 	jp	find_cur
 
-; IX = panel : read directory (dirs first, then files)
+; both panels; when they show the same folder it is read once and copied.  Ends with IX = pan1
+read_both:
+	ld	ix,pan0
+	call	readdir
+	ld	ix,pan0
+	call	ixl_path
+	push	hl
+	ld	ix,pan1
+	call	ixl_path
+	pop	de
+rb_cmp:	ld	a,(de)
+	cp	(hl)
+	jp	nz,readdir
+	inc	hl
+	inc	de
+	or	a
+	jr	nz,rb_cmp
+	ld	hl,(pan0+PS_COUNT)
+	ld	(pan1+PS_COUNT),hl
+	ld	a,h
+	or	l
+	ret	z
+	ld	d,h			; count -> bytes of entries (x20) and of long names (x64)
+	ld	e,l
+	add	hl,hl
+	add	hl,hl
+	add	hl,de
+	add	hl,hl
+	add	hl,hl
+	ld	b,h
+	ld	c,l
+	ld	de,(pan1+PS_ENT)
+	ld	hl,(pan0+PS_ENT)
+	ldir
+	ld	hl,(pan0+PS_COUNT)
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	ex	de,hl			; DE = bytes left
+	ld	hl,0			; HL = offset from 30000h
+rb_lp:	ld	bc,1024
+	ld	a,d
+	cp	4
+	jr	nc,rb_n
+	ld	b,d
+	ld	c,e
+rb_n:	push	de
+	push	hl
+	push	bc
+	di
+	ld	c,3
+	call	vrd
+	pop	bc
+	push	bc
+	ld	hl,SECBUF
+rb_r:	in	a,(98h)
+	ld	(hl),a
+	inc	hl
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,rb_r
+	pop	bc
+	pop	hl
+	push	hl
+	push	bc
+	ld	de,MAXE*64		; panel 1 names start here
+	add	hl,de
+	ld	c,3
+	call	vwr
+	pop	bc
+	push	bc
+	ld	hl,SECBUF
+rb_w:	ld	a,(hl)
+	out	(98h),a
+	inc	hl
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,rb_w
+	ei
+	pop	bc
+	pop	hl
+	add	hl,bc
+	ex	de,hl
+	pop	hl
+	or	a
+	sbc	hl,bc
+	ex	de,hl
+	ld	a,d
+	or	e
+	jr	nz,rb_lp
+	ret
+
+; IX = panel : read directory (dirs first, then files) in one pass
 readdir:
 	ld	hl,txt_star
 	ld	de,specbuf
@@ -1356,13 +1475,8 @@ readdir:
 	ld	l,(ix+PS_ENT)
 	ld	h,(ix+PS_ENT+1)
 	ld	(dbase),hl
-	xor	a
-	ld	(dpass),a
-	call	rd_pass
-	ld	hl,(dcnt)
+	ld	hl,0
 	ld	(dn),hl
-	ld	a,1
-	ld	(dpass),a
 	call	rd_pass
 	ld	hl,(dcnt)
 	ld	(ix+PS_COUNT),l
@@ -1390,42 +1504,84 @@ bdos_fib:
 	or	a
 	ret
 
+; folders are kept in front of the files (both in directory order); when the list is full a folder pushes out the last file
 dr_add:	ld	a,(FIB+14)
 	ld	b,a
 	and	08h
 	ret	nz
-	ld	a,(dpass)
-	or	a
 	ld	a,b
-	jr	nz,da_f
 	and	10h
-	ret	z
-	jr	da_k
-da_f:	and	10h
-	ret	nz
-da_k:	ld	hl,FIB+1
+	jr	z,da_file
+	ld	hl,FIB+1
 	ld	a,(hl)
 	cp	'.'
-	jr	nz,da_ok
+	jr	nz,da_dir
 	inc	hl
 	ld	a,(hl)
 	or	a
 	ret	z
-da_ok:	ld	hl,(dcnt)
+da_dir:	ld	hl,(dn)
 	ld	de,MAXE
 	or	a
 	sbc	hl,de
 	ret	nc
 	ld	hl,(dcnt)
-	ld	d,h
+	or	a
+	sbc	hl,de
+	jr	c,da_d1
+	ld	hl,MAXE-1
+	ld	(dcnt),hl
+da_d1:	ld	hl,(dcnt)		; move the files up one place
+	ld	de,(dn)
+	or	a
+	sbc	hl,de
+	jr	z,da_d2
+	call	x20
+	ld	b,h
+	ld	c,l
+	ld	hl,(dcnt)
+	call	dr_ptr
+	push	hl
+	ld	de,ESZ-1
+	add	hl,de
+	ex	de,hl
+	pop	hl
+	dec	hl
+	lddr
+da_d2:	ld	hl,(dn)
+	call	dr_put
+	ld	hl,(dn)
+	inc	hl
+	ld	(dn),hl
+	jr	da_cnt
+da_file:
+	ld	hl,(dcnt)
+	ld	de,MAXE
+	or	a
+	sbc	hl,de
+	ret	nc
+	ld	hl,(dcnt)
+	call	dr_put
+da_cnt:	ld	hl,(dcnt)
+	inc	hl
+	ld	(dcnt),hl
+	ret
+; HL = n -> HL = n * 20
+x20:	ld	d,h
 	ld	e,l
 	add	hl,hl
 	add	hl,hl
 	add	hl,de
 	add	hl,hl
 	add	hl,hl
+	ret
+; HL = index -> HL = entry address in the list being read
+dr_ptr:	call	x20
 	ld	de,(dbase)
 	add	hl,de
+	ret
+; write the FIB as entry HL
+dr_put:	call	dr_ptr
 	ex	de,hl
 	ld	hl,FIB+1
 	ld	bc,13
@@ -1439,9 +1595,6 @@ da_ok:	ld	hl,(dcnt)
 	ld	hl,FIB+21
 	ld	bc,4
 	ldir
-	ld	hl,(dcnt)
-	inc	hl
-	ld	(dcnt),hl
 	ret
 
 ; IX panel -> HL = pointer of entry number DE
@@ -1661,19 +1814,16 @@ dpr:	push	af
 ; IX = panel, A = row (0..NROW-1)
 draw_row:
 	ld	(rowi),a
-	; y
-	ld	l,a
-	ld	h,0
-	ld	d,h
-	ld	e,l
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,de
-	add	hl,de
-	add	hl,de			; *11
-	ld	de,ROW0
-	add	hl,de
+	; y = ROW0 + row * pitch
+	ld	b,a
+	call	pitch
+	ld	e,a
+	ld	d,0
+	ld	hl,ROW0
+	inc	b
+	jr	dr_y1
+dr_y0:	add	hl,de
+dr_y1:	djnz	dr_y0
 	ld	(ry),hl
 	; entry index
 	ld	a,(rowi)
@@ -1717,8 +1867,19 @@ dr_bg:	ld	a,b
 	inc	hl
 	ld	de,(ry)
 	ld	bc,PW-2
-	ld	a,PITCH
+	call	pitch
 	call	rcx
+	call	pitch			; glyphs are 11 lines: centre them in the row
+	sub	PITCH
+	rra
+	and	7
+	ld	hl,ry
+	add	a,(hl)
+	ld	(hl),a
+	jr	nc,dr_y2
+	inc	hl
+	inc	(hl)
+dr_y2:
 	; entry
 	call	ixl_cnt
 	ld	de,(ridx)
@@ -1761,6 +1922,12 @@ dr_c2:	ld	hl,(rent)
 	jr	nz,dr_c3
 	ld	a,C_CY
 dr_c3:	ld	(rfg),a
+	cp	C_TX			; a plain file (not a folder, not under the cursor): colour by its type
+	jr	nz,dr_c4
+	ld	hl,(rent)
+	call	ext_col
+	ld	(rfg),a
+dr_c4:
 	; tag
 	ld	a,(risd)
 	or	a
@@ -1873,6 +2040,56 @@ dr_d1:	ld	(tcol),a
 	call	putr
 	pop	ix
 dr_end:	ret
+
+; HL = entry (8.3 name) : A = colour of the name (C_TX when the type is not in the table)
+ext_col:
+	ld	b,13
+ec1:	ld	a,(hl)
+	or	a
+	jr	z,ec_no
+	inc	hl
+	cp	'.'
+	jr	z,ec2
+	djnz	ec1
+ec_no:	ld	a,C_TX
+	ret
+ec2:	ex	de,hl			; DE = extension
+	ld	hl,ec_tab
+ec3:	ld	a,(hl)			; colour, then the extensions of that colour (3 bytes each, space padded)
+	or	a
+	jr	z,ec_no
+	ld	c,a
+	inc	hl
+ec4:	ld	a,(hl)
+	or	a
+	jr	z,ec7
+	push	de
+	ld	b,3
+ec5:	ld	a,(de)
+	or	a
+	jr	nz,ec6
+	ld	a,' '			; the name has a shorter extension: compare with the padding
+	dec	de
+ec6:	cp	(hl)
+	jr	nz,ec8
+	inc	hl
+	inc	de
+	djnz	ec5
+	pop	de
+	ld	a,c
+	ret
+ec8:	inc	hl			; skip the rest of this extension
+	djnz	ec8
+	pop	de
+	jr	ec4
+ec7:	inc	hl
+	jr	ec3
+ec_tab:	db	C_CY,"COMBAT",0			; programs
+	db	C_MT,"VGMVGZMIDMP3WAVMBMKSSMWM",0	; music
+	db	C_CO,"ZIPLZHLZSARJPMAPCKGZ ",0	; archives
+	db	C_VI,"SC5SC7SC8SR5SR7SR8SCCS12BMPPNGJPGGIFGE5PIC",0	; pictures
+	db	C_AC,"ROMDSKCASMX1MX2",0	; images of cartridges and disks
+	db	0
 
 ; HL = entry : A = 1 if extension is COM/BAT
 ext_kind:
@@ -2093,7 +2310,7 @@ dk_nc:	ld	(fcol),a
 	ex	de,hl
 	call	puts
 	ld	hl,(tx)
-	ld	de,7
+	ld	de,13
 	add	hl,de
 	ld	(kx),hl
 	ld	a,(kn)
@@ -2175,6 +2392,8 @@ kl_k:	cp	1Bh
 	jp	z,k_tree
 	cp	18h
 	jp	z,k_move
+	cp	08h
+	jp	z,k_bs
 	cp	'/'
 	jr	nz,kl_nv
 	ld	b,2
@@ -2499,7 +2718,9 @@ mc_p:	ld	hl,(my)
 	sbc	hl,de
 	jr	c,mc_n
 	ld	c,0
-mr1:	ld	de,PITCH
+mr1:	call	pitch
+	ld	e,a
+	ld	d,0
 	or	a
 	sbc	hl,de
 	jr	c,mr2
@@ -2949,7 +3170,7 @@ k_enter:
 	cp	'.'
 	jr	nz,ke_in
 	; strip last component
-	call	ixl_path
+ke_up:	call	ixl_path
 	ld	d,h
 	ld	e,l
 	ld	bc,0
@@ -2962,7 +3183,15 @@ ks1:	ld	a,(hl)
 	ld	e,l
 ks2:	inc	hl
 	jr	ks1
-ks3:	call	ixl_path
+ks3:	push	de			; remember the folder we are leaving: the cursor goes on it
+	ld	h,d
+	ld	l,e
+	inc	hl
+	ld	de,inb
+	ld	bc,13
+	ldir
+	pop	de
+	call	ixl_path
 	inc	hl
 	inc	hl
 	or	a
@@ -2971,7 +3200,9 @@ ks3:	call	ixl_path
 	inc	de
 ks4:	xor	a
 	ld	(de),a
-	jr	ke_rd
+	call	readdir			; up: cursor on the folder we came from
+	call	find_cur
+	jr	ke_dr
 ke_in:	call	ixl_path
 ki1:	ld	a,(hl)
 	or	a
@@ -2999,9 +3230,20 @@ ke_rd:	call	readdir
 	ld	(ix+PS_CUR+1),a
 	ld	(ix+PS_TOP),a
 	ld	(ix+PS_TOP+1),a
-	call	draw_panel
+ke_dr:	call	draw_panel
 	call	draw_info
 	jp	kl0
+
+; BS: parent folder (nothing at the root)
+k_bs:	call	cur_panel
+	call	ixl_path
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	or	a
+	jp	z,kl0
+	jp	ke_up
 
 ; ---------------------------------------------------------------- long names (VFAT)
 ; long names live in VRAM 30000h (64 bytes per entry, UCS-2, max 31 chars); entry attr bit7 = has long name
@@ -3105,6 +3347,8 @@ lfn_scan2:
 	xor	a
 	ld	(lf_done),a
 	ld	(lf_valid),a
+	ld	hl,0
+	ld	(lf_dseen),hl
 	call	ixl_path
 ; HL = folder path : call (lf_hook) for every directory sector read into SECBUF (the hook sets lf_done to stop)
 lf_walk:
@@ -3480,7 +3724,26 @@ le1:	cp	0E5h
 	jr	z,lf_piece
 	and	08h
 	jr	nz,le_inv
-	ld	a,(lf_valid)
+	push	hl			; count the folders passed (for the early stop in lf_attach)
+	ld	de,11
+	add	hl,de
+	bit	4,(hl)
+	pop	hl
+	jr	z,le_nd
+	inc	hl
+	ld	a,(hl)
+	dec	hl
+	cp	' '
+	jr	nz,le_cd
+	ld	a,(hl)
+	cp	'.'
+	jr	z,le_nd			; "." is not listed
+le_cd:	push	hl
+	ld	hl,(lf_dseen)
+	inc	hl
+	ld	(lf_dseen),hl
+	pop	hl
+le_nd:	ld	a,(lf_valid)
 	or	a
 	ret	z
 	ld	a,(lf_exp)
@@ -3632,7 +3895,7 @@ la5:	xor	a
 	ld	(lf_idx),de
 la_l:	ld	a,b
 	or	c
-	ret	z
+	jp	z,la_none
 	push	bc
 	push	hl
 	ld	de,sbuf
@@ -3674,10 +3937,33 @@ la_n:	pop	hl
 	pop	bc
 	dec	bc
 	jr	la_l
+; not in the list: if the list is full and every listed folder is behind us, nothing further is listed
+la_none:
+	ld	a,(sbuf)		; 05h stands for E5h: the compare can miss it, so never stop on it
+	cp	05h
+	ret	z
+	ld	l,(ix+PS_COUNT)
+	ld	h,(ix+PS_COUNT+1)
+	ld	de,MAXE
+	or	a
+	sbc	hl,de
+	ret	nz
+	ld	hl,(lf_dseen)
+	ld	de,(dn)
+	or	a
+	sbc	hl,de
+	ret	c
+	ld	a,1
+	ld	(lf_done),a
+	ret
 
 ; ---------------------------------------------------------------- sort / drive
 disk_err:
+	ld	a,(kd_pr)		; probing a drive (F9): "abort" so that kd_ab can recover; else "fail"
+	or	a
 	ld	a,3
+	ret	z
+	ld	a,1
 	ret
 
 ; F8: cycle sort mode (name, ext, size, date) and re-read both panels
@@ -3685,10 +3971,7 @@ k_sort:	ld	a,(smode)
 	inc	a
 	and	3
 	ld	(smode),a
-	ld	ix,pan0
-	call	readdir
-	ld	ix,pan1
-	call	readdir
+	call	read_both
 	xor	a
 	ld	hl,pan0+PS_CUR
 	ld	b,4
@@ -3709,28 +3992,41 @@ k_drv:	call	cur_panel
 	call	ixl_path
 	ld	a,(hl)
 	sub	'A'
-	ld	c,a
+	ld	(kdrv),a
 	ld	a,8
 	ld	(vecw),a
-kd1:	inc	c
-	ld	a,c
+	ld	(kd_sp),sp		; an empty floppy / card reader makes _GETCD fail with "Not ready": the
+	ld	de,kd_ab		; handler answers "abort" and DOS calls kd_ab, which resumes the loop here
+	ld	c,F_DEFAB
+	call	BDOS
+	ld	a,1
+	ld	(kd_pr),a
+kd1:	ld	a,(kdrv)
+	inc	a
 	and	7
-	ld	c,a
 	ld	(kdrv),a
 	inc	a
 	ld	b,a
 	ld	de,cdbuf
-	push	bc
 	ld	c,F_GETCD
 	call	BDOS
-	pop	bc
-	or	a
+kd_r:	or	a
 	jr	z,kd4
 	ld	hl,vecw
 	dec	(hl)
 	jr	nz,kd1
+	call	kd_end
 	jp	kl0
-kd4:	call	cur_panel
+kd_ab:	ld	sp,(kd_sp)
+	ld	a,1
+	jr	kd_r
+kd_end:	xor	a
+	ld	(kd_pr),a
+	ld	de,0
+	ld	c,F_DEFAB
+	jp	BDOS
+kd4:	call	kd_end
+	call	cur_panel
 	call	ixl_path
 	ld	a,(kdrv)
 	add	a,'A'
@@ -4710,7 +5006,7 @@ set_mode:
 	ld	hl,181
 	ld	de,212
 	jr	z,sm1
-	ld	a,33
+	ld	a,INROW
 	ld	hl,394
 	ld	de,424
 sm1:	ld	(v_nrow),a
@@ -4722,6 +5018,14 @@ sm1:	ld	(v_nrow),a
 	ld	bc,14
 	add	hl,bc
 	ld	(v_ky),hl
+	ret
+
+; A = row pitch of the current mode (other registers kept)
+pitch:	ld	a,(ilace)
+	or	a
+	ld	a,PITCH
+	ret	z
+	ld	a,IPITCH
 	ret
 
 ; R#9 = 80h (+ IL, EO when A = 1)
@@ -5070,6 +5374,8 @@ ar_go:	ld	b,0
 k_open:	ld	b,0
 	jr	ovo
 k_assoc:	ld	b,1
+	jr	ovo
+k_link:	ld	b,3
 ovo:	ld	a,9
 	jp	ov_go
 k_arc:	ld	b,0
@@ -5315,8 +5621,11 @@ ra_n	equ	lfv+36
 fn_cl	equ	lfv+37
 fn_off	equ	lfv+39
 kinv	equ	lfv+41
+lf_dseen equ	lfv+42
 lf_nsec	equ	lfv+44
-nv	equ	lfv+45
+kd_sp	equ	lfv+45
+kd_pr	equ	lfv+47
+nv	equ	lfv+48
 smode	equ	nv
 dn	equ	nv+1
 s_base	equ	nv+3
@@ -5461,7 +5770,6 @@ navk	equ	ov_cur+3
 tpl	equ	ov_cur+4
 tpt	equ	ov_cur+5
 tpb	equ	ov_cur+7
-theme	equ	ov_cur+9
 dos_ok	equ	ov_cur+10
 dos_len	equ	ov_cur+11
 dos_cur	equ	ov_cur+13

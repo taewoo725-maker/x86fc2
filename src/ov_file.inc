@@ -969,10 +969,7 @@ nf_lf:	ld	a,(nm_lfn)
 nf_dn:	call	nf_last
 	ld	de,inb
 	call	copy_z
-	ld	ix,pan0
-	call	readdir
-	ld	ix,pan1
-	call	readdir
+	call	read_both
 	call	cur_panel
 	call	find_cur
 mk_end:	call	draw_all

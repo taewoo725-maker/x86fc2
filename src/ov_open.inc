@@ -17,6 +17,7 @@ oa_src	equ	AVO+13		; 2
 oa_ds	equ	AVO+15		; 2
 oa_tt	equ	AVO+17
 oa_hf	equ	AVO+19
+INIOUT	equ	VBUF+VBSZ+1100
 oa_t	equ	AVO+20		; 8 x 72 bytes
 OAS	equ	72
 OAMAX	equ	8
@@ -181,10 +182,28 @@ kc6:	xor	a
 	ld	(rg_dir),a
 	jp	rg_shp
 
+; no association and not an archive (called from slot 6): ask, Yes = the manage list with Ins; the added command runs at once (oa_mg = 2)
+lk_ask:	call	cur_entry
+	jp	c,kl0
+	ld	hl,(rent)
+	call	s_ext
+	ld	a,(hl)
+	cp	' '
+	jr	z,kk_no
+	or	a
+	jr	z,kk_no
+	ld	hl,o_ask
+	call	confirm
+	jp	nz,draw_all_k
+	ld	a,2
+	jr	ka_mg
+kk_no:	ld	hl,o_nolk
+	jp	msg_end
+
 ; Ctrl+F3: manage the commands of the extension under the cursor
 k_assoc:
 	ld	a,1
-	ld	(oa_mg),a
+ka_mg:	ld	(oa_mg),a
 	call	oa_get
 	jp	c,kl0
 	xor	a
@@ -236,7 +255,7 @@ og9:	or	a
 ; read the INI into VBUF (zero terminated)
 oa_ini:	ld	hl,VBUF
 	ld	de,VBUF+1
-	ld	bc,2047
+	ld	bc,4095
 	ld	(hl),0
 	ldir
 	call	oa_pth
@@ -249,7 +268,7 @@ oa_ini:	ld	hl,VBUF
 	ld	a,b
 	ld	(hdl),a
 	ld	de,VBUF
-	ld	hl,2040
+	ld	hl,4095
 	ld	c,F_READ
 	call	BDOS
 	ld	a,(hdl)
@@ -474,8 +493,28 @@ om_ins:	ld	a,(oa_n)
 	ld	(oa_hf),a
 	ld	hl,o_add
 	ld	(oa_tt),hl
-	call	oa_inp
-	jr	c,om_r
+	call	pf_pick			; C = cancelled, Z = type it by hand, NZ = oa_in holds "program %s"
+	push	af
+	call	draw_all		; the file list is larger than the small dialog
+	pop	af
+	jp	c,om_r
+	jr	z,om_man
+	ld	hl,oa_in
+	ld	b,0
+om_ln:	ld	a,(hl)
+	or	a
+	jr	z,om_l9
+	inc	hl
+	inc	b
+	jr	om_ln
+om_l9:	ld	a,b
+	ld	(oa_ln),a
+	xor	a
+	ld	(oa_i),a
+	call	oi_d			; edit the prepared command
+	jr	om_got
+om_man:	call	oa_inp
+om_got:	jp	c,om_r
 	ld	a,(oa_n)
 	push	af
 	call	oa_ptr
@@ -496,7 +535,11 @@ om_ins:	ld	a,(oa_n)
 	xor	a
 oi1:	ld	(hl),a
 	call	oa_wr
-	jr	om_r
+	ld	a,(oa_mg)
+	cp	2
+	jr	nz,om_r
+	or	a
+	ret
 ; Del: remove the selected command
 om_del:	ld	a,(oa_n)
 	or	a
@@ -781,13 +824,19 @@ oi_bs:	ld	a,(oa_ln)
 
 ; ---------------------------------------------------------------- rewrite the INI: every other line stays, the extension line is replaced
 oa_wr:	call	oa_ini
-	ld	de,VBUF+2048
+	ld	a,(VBUF+4094)		; too long to rewrite without losing the rest
+	or	a
+	ld	hl,o_big
+	jp	nz,confirm
+	ld	de,INIOUT
 	ld	hl,VBUF
 ow1:	call	oa_sp
 	ld	a,(hl)
 	or	a
 	jr	z,ow9
+	push	de			; oa_key destroys DE (the output position)
 	call	oa_key
+	pop	de
 	jr	z,ow_s
 ow2:	ld	a,(hl)
 	or	a
@@ -817,7 +866,9 @@ ow9:	ld	a,(oa_n)
 	xor	a
 	ld	(oa_i),a
 ow5:	ld	a,(oa_i)
+	push	de			; oa_ptr destroys DE (the output position): without this the command was not written
 	call	oa_ptr
+	pop	de
 	call	copy_z
 	ld	hl,oa_i
 	inc	(hl)
@@ -831,7 +882,7 @@ ow5:	ld	a,(oa_i)
 	jr	ow5
 ow6:	ld	hl,o_crlf
 	call	copy_z
-ow_w:	ld	hl,0-(VBUF+2048)
+ow_w:	ld	hl,0-(INIOUT)
 	add	hl,de
 	ld	a,h
 	or	l
@@ -854,13 +905,358 @@ ow_x:	push	hl
 	ret	nz
 	ld	a,b
 	ld	(hdl),a
-	ld	de,VBUF+2048
+	ld	de,INIOUT
 	ld	c,F_WRITE
 	call	BDOS
 	ld	a,(hdl)
 	ld	b,a
 	ld	c,F_CLOSE
 	jp	BDOS
+; ---------------------------------------------------------------- Ins: pick a program (.COM / .BAT) with a file list
+; C = cancelled ; Z = "type it by hand" chosen ; NZ = oa_in holds "path %s"
+PFROWS	equ	10
+PFMAX	equ	200
+	include	"arcdef.inc"
+PFLIST	equ	AWRK			; 14 bytes per entry: name (13), type (0 by hand, 1 up, 2 folder, 3 file)
+pf_dir	equ	AVO+900			; 80: always ends with '\'
+pf_pat	equ	AVO+980			; 86
+pf_n	equ	AVO+1070
+pf_sel	equ	AVO+1071
+pf_top	equ	AVO+1072
+pf_i	equ	AVO+1073
+pf_y	equ	AVO+1074		; 2
+pf_ty	equ	AVO+1076
+pf_pick:
+	ld	hl,oa_path
+	ld	de,pf_dir
+	call	copy_z
+	call	pf_cut
+pf_ld:	xor	a
+	ld	(pf_n),a
+	ld	(pf_sel),a
+	ld	(pf_top),a
+	ld	hl,o_up			; (the name of the "by hand" row is not shown)
+	call	pf_add			; A = 0 = type 0
+	ld	hl,pf_dir+3
+	ld	a,(hl)
+	or	a
+	jr	z,pf_l1
+	ld	a,1
+	ld	hl,o_up
+	call	pf_add
+pf_l1:	ld	a,2
+	call	pf_scan
+	ld	a,3
+	call	pf_scan
+pf_dr:	call	pf_draw
+pf_k:	ld	hl,pf_mlt
+	call	dkeyl
+	or	a
+	jr	nz,pf_g
+	ei
+	halt
+	jr	pf_k
+pf_g:	cp	1Bh
+	jr	nz,pf_1
+	scf
+	ret
+pf_1:	cp	0Dh
+	jr	z,pf_en
+	ld	b,1
+	cp	1Eh
+	jr	z,pf_up
+	cp	1Fh
+	jr	z,pf_dn
+	ld	b,PFROWS
+	cp	1Dh
+	jr	z,pf_up
+	cp	1Ch
+	jr	z,pf_dn
+	jr	pf_k
+pf_up:	ld	a,(pf_sel)
+	sub	b
+	jr	nc,pf_s
+	xor	a
+	jr	pf_s
+pf_dn:	ld	a,(pf_sel)
+	add	a,b
+	ld	hl,pf_n
+	cp	(hl)
+	jr	c,pf_s
+	ld	a,(hl)
+	dec	a
+pf_s:	ld	(pf_sel),a
+	ld	hl,pf_top
+	cp	(hl)
+	jr	nc,pf_s1
+	ld	(hl),a
+pf_s1:	sub	(hl)
+	cp	PFROWS
+	jr	c,pf_s2
+	sub	PFROWS-1
+	add	a,(hl)
+	ld	(hl),a
+pf_s2:	call	pf_draw
+	jr	pf_k
+pf_en:	ld	a,(pf_sel)
+	call	pf_ent
+	push	hl
+	ld	de,13
+	add	hl,de
+	ld	a,(hl)
+	pop	hl
+	or	a
+	jr	nz,pf_e1
+	ret				; Z, NC
+pf_e1:	cp	1
+	jr	nz,pf_e2
+	call	pf_end			; up: drop the last '\', then the last name
+	dec	hl
+	ld	(hl),0
+	call	pf_cut
+	jp	pf_ld
+pf_e2:	cp	2
+	jr	nz,pf_e3
+	push	hl
+	call	pf_len			; B = length of dir + name
+	pop	hl
+	ld	a,b
+	cp	66
+	jp	nc,pf_k
+	push	hl
+	call	pf_end
+	ex	de,hl
+	pop	hl
+	call	copy_z
+	ex	de,hl
+	ld	(hl),'\'
+	inc	hl
+	ld	(hl),0
+	jp	pf_ld
+pf_e3:	push	hl
+	call	pf_len
+	pop	hl
+	ld	a,b
+	cp	67			; + " %s" must fit in 70
+	jp	nc,pf_k
+	push	hl
+	ld	hl,pf_dir
+	ld	de,oa_in
+	call	copy_z
+	pop	hl
+	call	copy_z
+	ld	hl,o_ps
+	call	copy_z
+	or	1			; NZ, NC
+	ret
+; HL = name -> B = strlen(pf_dir) + strlen(name)
+pf_len:	ld	b,0
+	push	hl
+	ld	hl,pf_dir
+	call	pf_cnt
+	pop	hl
+pf_cnt:	ld	a,(hl)
+	or	a
+	ret	z
+	inc	hl
+	inc	b
+	jr	pf_cnt
+; HL -> the zero at the end of pf_dir
+pf_end:	ld	hl,pf_dir
+pf_e9:	ld	a,(hl)
+	or	a
+	ret	z
+	inc	hl
+	jr	pf_e9
+; cut pf_dir after its last '\'
+pf_cut:	call	pf_end
+pf_c1:	dec	hl
+	ld	a,(hl)
+	cp	'\'
+	jr	nz,pf_c1
+	inc	hl
+	ld	(hl),0
+	ret
+; A = index -> HL = entry
+pf_ent:	ld	l,a
+	ld	h,0
+	add	hl,hl
+	ld	d,h
+	ld	e,l
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	or	a
+	sbc	hl,de
+	ld	de,PFLIST
+	add	hl,de
+	ret
+; A = type, HL = name (type 0 keeps no name) : append
+pf_add:	ld	(pf_ty),a
+	ld	a,(pf_n)
+	cp	PFMAX
+	ret	nc
+	push	hl
+	call	pf_ent
+	ex	de,hl
+	pop	hl
+	ld	bc,13
+	ldir
+	ld	a,(pf_ty)
+	ld	(de),a
+	ld	hl,pf_n
+	inc	(hl)
+	ret
+; A = 2 folders / 3 program files of pf_dir
+pf_scan:
+	ld	(pf_i),a
+	ld	hl,pf_dir
+	ld	de,pf_pat
+	call	copy_z
+	ld	hl,o_all
+	call	copy_z
+	ld	de,pf_pat
+	ld	b,SRCH
+	ld	c,F_FFIRST
+	call	bdos_fib
+	ret	nz
+ps_l:	ld	a,(FIB+14)
+	and	10h
+	jr	z,ps_f
+	ld	a,(FIB+1)
+	cp	'.'
+	jr	z,ps_n
+	ld	a,(pf_i)
+	cp	2
+	jr	nz,ps_n
+	jr	ps_a
+ps_f:	ld	a,(pf_i)
+	cp	3
+	jr	nz,ps_n
+	ld	hl,FIB+1
+	call	s_ext
+	push	hl
+	ld	de,o_com
+	call	ps_eq
+	pop	hl
+	jr	z,ps_a
+	ld	de,o_bat
+	call	ps_eq
+	jr	nz,ps_n
+ps_a:	ld	a,(pf_i)
+	ld	hl,FIB+1
+	call	pf_add
+ps_n:	ld	c,F_FNEXT
+	call	bdos_fib
+	jr	z,ps_l
+	ret
+; Z when the 3 characters at HL equal those at DE
+ps_eq:	ld	b,3
+ps_q:	ld	a,(de)
+	cp	(hl)
+	ret	nz
+	inc	hl
+	inc	de
+	djnz	ps_q
+	ret
+pf_draw:
+	ld	a,C_AC
+	ld	(fcol),a
+	ld	hl,96
+	ld	de,40
+	ld	bc,320
+	ld	a,150
+	call	rcx
+	ld	a,C_PN
+	ld	(fcol),a
+	ld	hl,97
+	ld	de,41
+	ld	bc,318
+	ld	a,148
+	call	rcx
+	ld	a,C_AC
+	ld	(tcol),a
+	ld	hl,106
+	ld	(tx),hl
+	ld	hl,44
+	ld	(ty),hl
+	ld	hl,o_pick
+	call	puts
+	ld	a,C_T2
+	ld	(tcol),a
+	ld	hl,106
+	ld	(tx),hl
+	ld	hl,58
+	ld	(ty),hl
+	ld	hl,pf_dir
+	call	puts
+	xor	a
+	ld	(pf_i),a
+	ld	hl,74
+	ld	(pf_y),hl
+pd_l:	ld	a,(pf_top)
+	ld	hl,pf_i
+	add	a,(hl)
+	ld	hl,pf_n
+	cp	(hl)
+	ret	nc
+	ld	hl,pf_sel
+	cp	(hl)
+	push	af
+	ld	a,C_TX
+	ld	(tcol),a
+	pop	af
+	jr	nz,pd_1
+	push	af
+	ld	a,C_AC
+	ld	(fcol),a
+	ld	hl,100
+	ld	de,(pf_y)
+	ld	bc,312
+	ld	a,11
+	call	rcx
+	ld	a,C_DK
+	ld	(tcol),a
+	pop	af
+pd_1:	call	pf_ent
+	ld	de,106
+	ld	(tx),de
+	ld	de,(pf_y)
+	ld	(ty),de
+	push	hl
+	ld	de,13
+	add	hl,de
+	ld	a,(hl)
+	pop	hl
+	or	a
+	jr	nz,pd_2
+	ld	hl,o_typ
+pd_2:	push	af
+	call	puts
+	pop	af
+	cp	2
+	ld	hl,o_bs
+	call	z,puts
+	ld	hl,(pf_y)
+	ld	de,11
+	add	hl,de
+	ld	(pf_y),hl
+	ld	hl,pf_i
+	inc	(hl)
+	ld	a,(hl)
+	cp	PFROWS
+	jr	c,pd_l
+	ret
+pf_mlt:	dw	74
+	db	11,PFROWS
+	dw	pf_sel,pf_top,pf_n
+	db	0
+o_up:	db	"..",0,0,0,0,0,0,0,0,0,0,0
+o_all:	db	"*.*",0
+o_com:	db	"COM"
+o_bat:	db	"BAT"
+o_ps:	db	" %s",0
+o_bs:	db	5Ch,0
 o_eq:	db	" = ",0
 o_crlf:	db	13,10,0
 	include	"ovs_open.inc"

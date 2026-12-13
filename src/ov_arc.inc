@@ -83,8 +83,7 @@ ko_o:	ld	a,b
 	or	a
 	jr	nz,ko_ok
 	call	ar_close
-	ld	hl,a_msgna
-	jp	msg_end
+	jp	k_link
 ko_ok:	ld	a,(a_fmt)
 	cp	1
 	call	z,ar_zip

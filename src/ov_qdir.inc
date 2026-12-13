@@ -166,21 +166,11 @@ k_nav:	call	cur_panel
 	jr	z,nv_l
 	cp	1Ch
 	jr	z,nv_r
-	cp	14h
-	jr	z,nv_th
 	cp	21h
 	jp	c,kl0
 	cp	7Fh
 	jp	nc,kl0
 	jp	nv_type
-; Ctrl+T : light / dark theme
-nv_th:	ld	a,(theme)
-	xor	1
-	ld	(theme),a
-	ld	a,1
-	ld	(ini_dirty),a
-	call	set_pal
-	jp	kl0
 nv_ctrl:	ld	a,6
 	push	ix
 	call	snsmat

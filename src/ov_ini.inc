@@ -3,6 +3,7 @@
 ; text file next to the COM:  SCREEN = 212|424   SORT = NAME|EXT|SIZE|DATE   PANEL = LEFT|RIGHT
 ; ini_v = values found in the file (0FFh = absent): screen, sort, panel
 
+INIOUT	equ	VBUF+VBSZ+1100		; rewrite buffer (after the slot variables, below the hook at B000h); the file is read into all of VBUF
 ini_ld:	ld	a,1
 	ld	(ini_lq),a
 	call	ini_rd
@@ -32,6 +33,9 @@ ini_ll:	ld	a,1
 
 ; write the file only when a value differs from what it says now
 ini_sv:	call	ini_rd
+	ld	a,(VBUF+4094)		; longer than the buffer: never rewrite (the rest would be lost)
+	or	a
+	ret	nz
 	ld	hl,ini_v
 	ld	a,(ilace)
 	cp	(hl)
@@ -49,7 +53,7 @@ ini_sv:	call	ini_rd
 	ret	z
 sv_w:	xor	a
 	ld	(ini_dirty),a
-	ld	de,VBUF+2048
+	ld	de,INIOUT
 	ld	hl,t_s2
 	ld	a,(ilace)
 	or	a
@@ -77,12 +81,6 @@ sv1:	call	copy_z
 	jr	z,sv2
 	ld	hl,t_pr
 sv2:	call	copy_z
-	ld	hl,t_th0
-	ld	a,(theme)
-	or	a
-	jr	z,sv3
-	ld	hl,t_th1
-sv3:	call	copy_z
 	ld	hl,qdl
 	ld	a,68
 	ld	bc,t_qd
@@ -92,7 +90,7 @@ sv3:	call	copy_z
 	ld	bc,t_mn
 	call	sv_ls
 	call	sv_keep
-	ld	hl,0-(VBUF+2048)
+	ld	hl,0-(INIOUT)
 	add	hl,de
 	push	hl
 	call	ini_path
@@ -106,7 +104,7 @@ sv3:	call	copy_z
 	ret	nz
 	ld	a,b
 	ld	(hdl),a
-	ld	de,VBUF+2048
+	ld	de,INIOUT
 	ld	c,F_WRITE
 	call	BDOS
 	ld	a,(hdl)
@@ -132,6 +130,9 @@ sk2:	ld	a,(hl)
 	inc	b
 	jr	sk2
 sk3:	pop	hl
+	ld	a,(hl)
+	cp	';'			; comment lines stay whatever their first word
+	jr	z,sk4
 	ld	a,b
 	cp	4
 	jr	nc,sk6
@@ -203,8 +204,6 @@ t_sn:	db	"NAME",0,"EXT",0,0,"SIZE",0,"DATE",0
 t_nl:	db	13,10,0
 t_pl:	db	"PANEL = LEFT",13,10,0
 t_pr:	db	"PANEL = RIGHT",13,10,0
-t_th0:	db	"THEME = DARK",13,10,0
-t_th1:	db	"THEME = LIGHT",13,10,0
 ini_sk:	db	"NESD"
 
 ; specbuf = SELFPATH with the extension INI
@@ -243,7 +242,7 @@ ini_rd:	ld	hl,ini_v
 	ldir
 ir_n:	ld	hl,VBUF
 	ld	de,VBUF+1
-	ld	bc,2047
+	ld	bc,4095
 	ld	(hl),0
 	ldir
 	call	ini_path
@@ -256,7 +255,7 @@ ir_n:	ld	hl,VBUF
 	ld	a,b
 	ld	(hdl),a
 	ld	de,VBUF
-	ld	hl,2040
+	ld	hl,4095
 	ld	c,F_READ
 	call	BDOS
 	ld	a,(hdl)
@@ -285,6 +284,21 @@ ip_e:	ld	a,(hl)
 	inc	hl
 	jr	ip_e
 ip_v:	inc	hl
+	push	hl			; settings have keys of 4 characters or more; shorter keys are extensions (SC2 = ...)
+	ld	hl,(ini_ls)
+	ld	e,4
+ip_kl:	ld	a,(hl)
+	cp	21h
+	jr	c,ip_kx
+	cp	'='
+	jr	z,ip_kx
+	inc	hl
+	dec	e
+	jr	nz,ip_kl
+	pop	hl
+	jr	ip_w
+ip_kx:	pop	hl
+	jp	ip_nx
 ip_w:	ld	a,(hl)
 	cp	' '
 	jr	z,ip_w1
@@ -305,8 +319,6 @@ ip_w2:	call	up_a
 ip_ns:	ld	a,b
 	cp	'P'
 	jp	z,ip_p
-	cp	'T'
-	jr	z,ip_t
 	cp	'S'
 	jp	nz,ip_nx
 	ld	a,c
@@ -330,16 +342,6 @@ ip_s1:	ld	a,(hl)
 ip_s2:	ld	a,e
 	ld	(ini_v+1),a
 	pop	hl
-	jp	ip_nx
-ip_t:	ld	a,c
-	cp	'H'
-	jp	nz,ip_nx
-	ld	a,d
-	cp	'L'
-	ld	a,0
-	jr	nz,ip_t1
-	inc	a
-ip_t1:	ld	(theme),a
 	jp	ip_nx
 ip_c:	ld	a,d
 	cp	'4'
