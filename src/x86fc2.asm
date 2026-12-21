@@ -103,6 +103,8 @@ st_fo:	ld	a,0FFh
 	ld	(kinv),a
 	ld	(smode),a
 	ld	(kd_pr),a
+	ld	(gp0),a
+	ld	(gp1),a
 	ld	de,disk_err
 	ld	c,F_DEFER
 	call	BDOS
@@ -1385,6 +1387,7 @@ rb_cmp:	ld	a,(de)
 	inc	de
 	or	a
 	jr	nz,rb_cmp
+	call	gp_save			; IX = pan1
 	ld	hl,(pan0+PS_COUNT)
 	ld	(pan1+PS_COUNT),hl
 	ld	a,h
@@ -1465,8 +1468,74 @@ rb_w:	ld	a,(hl)
 	jr	nz,rb_lp
 	ret
 
-; IX = panel : read directory (dirs first, then files) in one pass
+; IX = panel : read directory (dirs first, then files) in one pass.  A folder that cannot be read (drive not
+; ready, folder gone): DOS message on the info line, back to the last folder that could be read, else the root
 readdir:
+	xor	a
+	ld	(rd_er),a
+	call	rd_once
+	jr	z,rd_good
+	ld	(rd_er),a
+	call	gp_ptr
+	ld	a,(hl)
+	or	a
+	jr	z,rd_rt
+	push	hl
+	call	ixl_path
+	ex	de,hl
+	pop	hl
+	ld	bc,68
+	ldir
+	call	rd_once
+	jr	z,rd_good
+rd_rt:	call	ixl_path
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	(hl),0
+	call	rd_once
+	jr	z,rd_good
+	ld	(ix+PS_COUNT),0		; still unreadable: empty list, no sector reads
+	ld	(ix+PS_COUNT+1),0
+	jr	rd_msgo
+rd_good:
+	call	gp_save
+	ld	hl,(dcnt)
+	ld	(ix+PS_COUNT),l
+	ld	(ix+PS_COUNT+1),h
+	call	sort_all
+	call	lfn_scan
+rd_msgo:
+	ld	a,(rd_er)
+	or	a
+	ret	z
+	ld	b,a
+	push	ix
+	ld	de,rd_msg
+	ld	c,F_EXPLAIN
+	call	BDOS
+	pop	ix
+	ld	hl,rd_msg
+	ld	(msgp),hl
+	ret
+
+; IX = panel -> HL = the path this panel last read without error
+gp_ptr:	ld	hl,gp0
+	ld	a,(ix+PS_ID)
+	or	a
+	ret	z
+	ld	hl,gp1
+	ret
+gp_save:
+	call	gp_ptr
+	ex	de,hl
+	call	ixl_path
+	ld	bc,68
+	ldir
+	ret
+
+; one try. A = 0 (Z) ok, else the DOS error. A disk error aborts (disk_err) and DOS calls rd_ab
+rd_once:
 	ld	hl,txt_star
 	ld	de,specbuf
 	call	mkpath
@@ -1477,23 +1546,43 @@ readdir:
 	ld	(dbase),hl
 	ld	hl,0
 	ld	(dn),hl
+	xor	a
+	ld	(kd_er),a
+	push	ix
+	ld	(kd_sp),sp
+	ld	de,rd_ab
+	ld	c,F_DEFAB
+	call	BDOS
+	ld	a,1
+	ld	(kd_pr),a
 	call	rd_pass
-	ld	hl,(dcnt)
-	ld	(ix+PS_COUNT),l
-	ld	(ix+PS_COUNT+1),h
-	call	sort_all
-	jp	lfn_scan
+ro_end:	push	af
+	call	kd_end
+	pop	af
+	pop	ix
+	or	a
+	ret
+rd_ab:	ld	sp,(kd_sp)		; A = abort code (Ctrl+STOP etc. when no disk error was seen)
+	ld	b,a
+	ld	a,(kd_er)
+	or	a
+	jr	nz,ro_end
+	ld	a,b
+	jr	ro_end
 
 rd_pass:
 	ld	de,specbuf
 	ld	b,SRCH
 	ld	c,F_FFIRST
 	call	bdos_fib
-	ret	nz
+	jr	nz,rdp_e
 rp1:	call	dr_add
 	ld	c,F_FNEXT
 	call	bdos_fib
 	jr	z,rp1
+rdp_e:	cp	0D7h			; .NOFIL = normal end
+	ret	nz
+	xor	a
 	ret
 
 bdos_fib:
@@ -2388,6 +2477,8 @@ kl_k:	cp	1Bh
 	jp	z,k_qdir
 	cp	07h
 	jp	z,k_menu
+	cp	04h
+	jp	z,k_drv
 	cp	17h
 	jp	z,k_tree
 	cp	18h
@@ -3079,7 +3170,20 @@ k_tab:	ld	a,(actp)
 	call	draw_info
 	jp	kl0
 
-k_up:	call	cur_panel
+; Z = Ctrl is held (keyboard row 6, bit 1)
+ctl_dn:	ld	a,6
+	call	snsmat
+	and	2
+	ret
+; Ctrl+Up / Ctrl+Down = one page (slot 4 nav, codes F1h / F2h)
+k_pgu:	ld	a,0F1h
+	jr	k_pgs
+k_pgd:	ld	a,0F2h
+k_pgs:	ld	(navk),a
+	jp	k_nav
+k_up:	call	ctl_dn
+	jr	z,k_pgu
+	call	cur_panel
 	call	ixl_cur
 	ld	a,h
 	or	l
@@ -3088,7 +3192,9 @@ k_up:	call	cur_panel
 	dec	hl
 	jr	mv_set
 
-k_down:	call	cur_panel
+k_down:	call	ctl_dn
+	jr	z,k_pgd
+	call	cur_panel
 	call	ixl_cur
 	ld	(oldcur),hl
 	inc	hl
@@ -3153,6 +3259,8 @@ mva1:	push	af
 	jp	kl0
 
 k_enter:
+	call	ctl_dn
+	jp	z,k_cmdi
 	call	cur_entry
 	jp	c,kl0
 	ld	hl,(rent)
@@ -3959,7 +4067,8 @@ la_none:
 
 ; ---------------------------------------------------------------- sort / drive
 disk_err:
-	ld	a,(kd_pr)		; probing a drive (F9): "abort" so that kd_ab can recover; else "fail"
+	ld	(kd_er),a
+	ld	a,(kd_pr)		; probing a drive (F9) or reading a folder: "abort" so that kd_ab / rd_ab can recover; else "fail"
 	or	a
 	ld	a,3
 	ret	z
@@ -3987,65 +4096,15 @@ ks_z2:	ld	(hl),a
 	call	ini_save
 	jp	kl0
 
-; F9: next drive for the active panel
-k_drv:	call	cur_panel
-	call	ixl_path
-	ld	a,(hl)
-	sub	'A'
-	ld	(kdrv),a
-	ld	a,8
-	ld	(vecw),a
-	ld	(kd_sp),sp		; an empty floppy / card reader makes _GETCD fail with "Not ready": the
-	ld	de,kd_ab		; handler answers "abort" and DOS calls kd_ab, which resumes the loop here
-	ld	c,F_DEFAB
-	call	BDOS
+; F9 / Ctrl+D: drive pull-down (slot 1, entry 4)
+k_drv:	ld	b,4
 	ld	a,1
-	ld	(kd_pr),a
-kd1:	ld	a,(kdrv)
-	inc	a
-	and	7
-	ld	(kdrv),a
-	inc	a
-	ld	b,a
-	ld	de,cdbuf
-	ld	c,F_GETCD
-	call	BDOS
-kd_r:	or	a
-	jr	z,kd4
-	ld	hl,vecw
-	dec	(hl)
-	jr	nz,kd1
-	call	kd_end
-	jp	kl0
-kd_ab:	ld	sp,(kd_sp)
-	ld	a,1
-	jr	kd_r
+	jp	ov_go
 kd_end:	xor	a
 	ld	(kd_pr),a
 	ld	de,0
 	ld	c,F_DEFAB
 	jp	BDOS
-kd4:	call	kd_end
-	call	cur_panel
-	call	ixl_path
-	ld	a,(kdrv)
-	add	a,'A'
-	ld	(hl),a
-	inc	hl
-	ld	(hl),':'
-	inc	hl
-	ld	(hl),'\'
-	inc	hl
-	ex	de,hl
-	ld	hl,cdbuf
-kd5:	ld	a,(hl)
-	ld	(de),a
-	inc	hl
-	inc	de
-	or	a
-	jr	nz,kd5
-	call	cur_panel
-	jp	ke_rd
 
 ; F7: make folder (8.3 names, typed in a small dialog)
 ; IX = panel : put the cursor on entry named (inb); 0 if absent
@@ -4307,7 +4366,7 @@ box_frame:
 	pop	hl
 	jp	puts
 
-; HL = message : Z = Enter (yes), NZ = Esc
+; HL = message : Z = yes (Y or Enter), NZ = no (any other key). The "Enter 확인" notice (s_okh) closes on Enter/Esc only
 confirm:
 	ld	de,s_hint
 confirm_h:
@@ -4322,8 +4381,16 @@ cf_l:	call	dkey
 cf_k:	cp	0Dh
 	ret	z
 	cp	1Bh
-	jr	nz,cf_l
-	or	1
+	jr	z,cf_no
+	ld	b,a
+	ld	a,(hintp)
+	cp	s_okh and 0FFh
+	jr	z,cf_l
+	ld	a,b
+	and	0DFh
+	cp	'Y'
+	ret	z
+cf_no:	or	1
 	ret
 cf_draw:
 	call	box_frame
@@ -5375,6 +5442,8 @@ k_open:	ld	b,0
 	jr	ovo
 k_assoc:	ld	b,1
 	jr	ovo
+k_cmdi:	ld	b,4
+	jr	ovo
 k_link:	ld	b,3
 ovo:	ld	a,9
 	jp	ov_go
@@ -5762,8 +5831,7 @@ ini_pf	equ	lv2+144
 ini_sz	equ	lv2+146
 ini_dg	equ	lv2+147
 qdl	equ	lv2+148
-mnl	equ	qdl+612
-ov_cur	equ	mnl+720
+ov_cur	equ	qdl+612
 ov_id	equ	ov_cur+1
 ov_rc	equ	ov_cur+2
 navk	equ	ov_cur+3
@@ -5795,13 +5863,18 @@ mqk	equ	mx+38		; their key (1Eh / 1Fh)
 mlrw	equ	mx+39
 mltp	equ	mx+40
 mmv	equ	mx+42		; the pointer moved during this poll
-OVBASE	equ	mx+43
+gp0	equ	mx+43		; folder each panel last read without error (68 bytes each)
+gp1	equ	gp0+68
+kd_er	equ	gp1+68		; last disk error code
+rd_er	equ	kd_er+1
+rd_msg	equ	rd_er+1		; 64 bytes: DOS error text
+OVBASE	equ	rd_msg+64
 OVSZ	equ	4096
 VBUF	equ	OVBASE+OVSZ
 VBSZ	equ	4096
 ; SECBUF (2048): lower 1024 = sector/batch/BASIC text; upper half = run buffers (idle during copy) / copy buffer
 CPBUF	equ	SECBUF
-CPBIG	equ	VBUF+VBSZ+448	; file-copy buffer = AV area after the 448-byte variables (idle during a file copy); ends at AD34h-ish, below the hook HB (B000h)
+CPBIG	equ	VBUF+VBSZ+448	; file-copy buffer = AV area after the 448-byte variables (idle during a file copy). May pass B000h: HB is only used inside BASIC
 CPSZ	equ	8192
 ENVBUF	equ	SECBUF+1024
 PROGBUF	equ	ENVBUF+244

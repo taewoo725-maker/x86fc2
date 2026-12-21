@@ -9,7 +9,8 @@ sh $H/tools/build.sh >/dev/null && sh $H/tools/m2/tbuild.sh >/dev/null
 rm -rf $W/root; mkdir -p $W/root
 cp -r $HOME/t/m_a1gt/Machines $W/root/
 printf '[State]\nMachine=MSXturboR - Panasonic FS-A1GT\nLanguage=ko\nResume=0\nResume2=0\n' > $W/root/x86msx.ini
-cp "/mnt/h/msx/X86MSX_USB_백업_20261204/Machines/Shared Roms/X86-VHD-Nextor.rom" "$W/root/Machines/Shared Roms/"
+R="/mnt/h/msx/X86MSX_USB_백업_20261204/Machines/Shared Roms/X86-VHD-Nextor.rom"; [ -f "$R" ] || R="/mnt/h/msx/NEWmsx/X86MSX_USB/Machines/Shared Roms/X86-VHD-Nextor.rom"
+cp "$R" "$W/root/Machines/Shared Roms/"
 IMG=$W/root/lfn.img
 rm -f $IMG; truncate -s ${IMGSZ:-32M} $IMG
 printf 'label: dos\nstart=2048, type=6, bootable\n' | sfdisk $IMG >/dev/null

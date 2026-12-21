@@ -7,6 +7,7 @@ new = old + ("\tcp\t'q'\n\tret\tz\n\tcp\t'j'\n\tjp\tz,k_down\n\tcp\t'k'\n\tjp\tz
              "\tcp\t'm'\n\tjp\tz,k_mkdir\n\tcp\t's'\n\tjp\tz,k_sort\n\tcp\t'd'\n\tjp\tz,k_drv\n"
              "\tcp\t'r'\n\tjp\tz,k_ren\n\tcp\t'b'\n\tjp\tz,k_bas\n\tcp\t'f'\n\tjp\tz,k_scr\n"
              "\tcp\t'w'\n\tjp\tz,k_space\n\tcp\t'a'\n\tjp\tz,k_all\n\tcp\t'v'\n\tjp\tz,k_move\n\tcp\t'i'\n\tjp\tz,k_copy\n\tcp\t'x'\n\tjp\tz,k_del\n"
+             "\tcp\t'p'\n\tjp\tz,k_pgu\n\tcp\t'n'\n\tjp\tz,k_pgd\n\tcp\t'c'\n\tjp\tz,k_cmdi\n"
              "\tcp\t'z'\n\tjp\tz,k_view\n\tcp\t'h'\n\tjp\tz,k_help\n\tcp\t'e'\n\tjp\tz,k_edit\n")
 assert old in s
 open(sys.argv[2], "w", encoding="utf-8").write(s.replace(old, new, 1))

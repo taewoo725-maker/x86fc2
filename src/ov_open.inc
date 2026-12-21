@@ -97,6 +97,36 @@ or6:	xor	a
 	ld	(rg_dir),a
 	jp	rg_sh
 
+; Ctrl+Enter : the command line starts with the name under the cursor
+k_cmdi:	ld	a,1
+	ld	(kc_pf),a
+	jp	k_cmd
+kc_pf:	db	0
+kc_in:	ld	a,(kc_pf)
+	or	a
+	jp	z,oa_inp
+	xor	a
+	ld	(kc_pf),a
+	call	cur_entry
+	jp	c,oa_inp
+	ld	hl,(rent)
+	ld	de,oa_in
+	ld	b,0
+kc_c:	ld	a,(hl)
+	or	a
+	jr	z,kc_e
+	ld	(de),a
+	inc	hl
+	inc	de
+	inc	b
+	jr	kc_c
+kc_e:	ld	(de),a
+	ld	a,b
+	ld	(oa_ln),a
+	xor	a
+	ld	(oa_i),a
+	jp	oi_d
+
 ; '/' : command line (DOS internal commands too), Up/Down = earlier commands
 k_cmd:	ld	hl,hist
 	ld	de,hist+1
@@ -124,7 +154,7 @@ kc0:	ld	a,1
 	ld	(oa_hf),a
 	ld	hl,o_cmd
 	ld	(oa_tt),hl
-	call	oa_inp
+	call	kc_in
 	jp	c,draw_all_k
 	xor	a
 	ld	(oa_hf),a

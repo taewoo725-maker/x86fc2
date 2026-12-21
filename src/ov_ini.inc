@@ -85,10 +85,6 @@ sv2:	call	copy_z
 	ld	a,68
 	ld	bc,t_qd
 	call	sv_ls
-	ld	hl,mnl
-	ld	a,80
-	ld	bc,t_mn
-	call	sv_ls
 	call	sv_keep
 	ld	hl,0-(INIOUT)
 	add	hl,de
@@ -135,7 +131,23 @@ sk3:	pop	hl
 	jr	z,sk4
 	ld	a,b
 	cp	4
-	jr	nc,sk6
+	jr	c,sk4
+	push	hl			; a "MENU..." line (the user menu lives in the file only) stays too
+	push	de			; DE = the output position
+	ld	de,sk_mn
+	ld	b,4
+sk7:	ld	a,(hl)
+	call	up_a
+	ld	c,a
+	ld	a,(de)
+	cp	c
+	jr	nz,sk8
+	inc	hl
+	inc	de
+	djnz	sk7
+sk8:	pop	de
+	pop	hl
+	jr	nz,sk6
 sk4:	ld	a,(hl)
 	or	a
 	jr	z,sk5
@@ -195,7 +207,6 @@ sl_s:	pop	hl
 	djnz	sl_n
 	ret
 t_qd:	db	"QDIR",0
-t_mn:	db	"MENU",0
 t_eq:	db	" = ",0
 t_s2:	db	"SCREEN = 212",13,10,0
 t_s4:	db	"SCREEN = 424",13,10,0
@@ -204,6 +215,7 @@ t_sn:	db	"NAME",0,"EXT",0,0,"SIZE",0,"DATE",0
 t_nl:	db	13,10,0
 t_pl:	db	"PANEL = LEFT",13,10,0
 t_pr:	db	"PANEL = RIGHT",13,10,0
+sk_mn:	db	"MENU"
 ini_sk:	db	"NESD"
 
 ; specbuf = SELFPATH with the extension INI
@@ -237,7 +249,7 @@ ini_rd:	ld	hl,ini_v
 	jr	z,ir_n
 	ld	hl,qdl
 	ld	de,qdl+1
-	ld	bc,9*68+9*80-1
+	ld	bc,9*68-1
 	ld	(hl),0
 	ldir
 ir_n:	ld	hl,VBUF
@@ -314,8 +326,6 @@ ip_w2:	call	up_a
 	ld	a,b
 	cp	'Q'
 	jp	z,ip_q
-	cp	'M'
-	jp	z,ip_m
 ip_ns:	ld	a,b
 	cp	'P'
 	jp	z,ip_p
@@ -363,12 +373,6 @@ ip_q:	ld	a,c
 	ld	hl,qdl
 	ld	b,67
 	jr	ip_cs
-ip_m:	ld	a,c
-	cp	'E'
-	jp	nz,ip_nx
-	push	hl
-	ld	hl,mnl
-	ld	b,79
 ip_cs:	ld	a,b
 	inc	a
 	ld	e,a
@@ -771,6 +775,228 @@ nf1:	inc	de
 	ld	c,F_CREATE
 	call	BDOS
 	jp	pk_ld
+
+; ---------------------------------------------------------------- F9 / Ctrl+D drive pull-down (entry 4)
+; the drives come from _LOGIN (no disk is touched, so an empty floppy cannot hang it); up to 8 rows, a letter key picks at once.
+; Picking another drive opens its root in the active panel; the drive the panel is on (or Esc) changes nothing.
+DP_Y	equ	60
+k_drvp:	ld	c,F_LOGIN
+	call	BDOS
+	push	hl
+	call	cur_panel
+	call	ixl_path
+	ld	a,(hl)
+	ld	(a_pkr),a
+	pop	hl
+	ld	de,AWRK
+	ld	b,16
+	ld	c,'A'
+	xor	a
+	ld	(a_pn),a
+dp_l:	srl	h
+	rr	l
+	jr	c,dp_in
+	ld	a,(a_pkr)
+	cp	c
+	jr	nz,dp_n
+dp_in:	ld	a,c
+	ld	(de),a
+	inc	de
+	ld	a,(a_pn)
+	inc	a
+	ld	(a_pn),a
+dp_n:	inc	c
+	djnz	dp_l
+	ld	hl,AWRK			; cursor on the current drive
+	ld	a,(a_pn)
+	ld	b,a
+	ld	c,0
+dp_f:	ld	a,(a_pkr)
+	cp	(hl)
+	jr	z,dp_fd
+	inc	hl
+	inc	c
+	djnz	dp_f
+	ld	c,0
+dp_fd:	ld	a,c
+	ld	(a_ps),a
+	sub	7
+	jr	nc,dp_t
+	xor	a
+dp_t:	ld	(a_pt),a
+dp_dr:	ld	a,(a_pn)
+	cp	9
+	jr	c,dp_r
+	ld	a,8
+dp_r:	ld	(a_rows),a
+	ld	b,a
+	ld	c,25
+dp_h:	ld	a,c
+	add	a,11
+	ld	c,a
+	djnz	dp_h
+	ld	a,c
+	push	af			; box height = 25 + 11 * rows
+	ld	a,C_AC
+	ld	(fcol),a
+	ld	hl,96
+	ld	de,DP_Y
+	ld	bc,320
+	pop	af
+	push	af
+	call	rcx
+	ld	a,C_PN
+	ld	(fcol),a
+	ld	hl,97
+	ld	de,DP_Y+1
+	ld	bc,318
+	pop	af
+	sub	2
+	call	rcx
+	ld	a,C_AC
+	ld	(tcol),a
+	ld	hl,106
+	ld	(tx),hl
+	ld	hl,DP_Y+4
+	ld	(ty),hl
+	ld	hl,a_drt
+	call	puts
+	xor	a
+	ld	(a_i),a
+	ld	hl,DP_Y+18
+	ld	(a_y),hl
+dp_rw:	ld	a,(a_pt)
+	ld	hl,a_i
+	add	a,(hl)
+	ld	c,a
+	ld	hl,a_pn
+	cp	(hl)
+	jr	nc,dp_nx
+	ld	e,a
+	ld	d,0
+	ld	hl,AWRK
+	add	hl,de
+	ld	a,(hl)
+	ld	(a_str),a
+	ld	a,':'
+	ld	(a_str+1),a
+	xor	a
+	ld	(a_str+2),a
+	ld	a,(a_ps)
+	cp	c
+	ld	a,C_TX
+	ld	(tcol),a
+	jr	nz,dp_tx
+	ld	a,C_AC
+	ld	(fcol),a
+	ld	hl,100
+	ld	de,(a_y)
+	ld	bc,312
+	ld	a,11
+	call	rcx
+	ld	a,C_DK
+	ld	(tcol),a
+dp_tx:	ld	hl,106
+	ld	(tx),hl
+	ld	hl,(a_y)
+	ld	(ty),hl
+	ld	hl,a_str
+	call	puts
+dp_nx:	ld	hl,(a_y)
+	ld	de,11
+	add	hl,de
+	ld	(a_y),hl
+	ld	hl,a_i
+	inc	(hl)
+	ld	a,(a_rows)
+	cp	(hl)
+	jr	nz,dp_rw
+dp_k:	ld	hl,dp_mlt
+	call	dkeyl
+	or	a
+	jr	nz,dp_g
+	ei
+	halt
+	jr	dp_k
+dp_g:	cp	1Bh
+	jp	z,draw_all_k
+	cp	0Dh
+	jr	z,dp_ok
+	cp	1Eh
+	jr	z,dp_u
+	cp	1Fh
+	jr	z,dp_d
+	call	up_a
+	ld	c,a
+	ld	hl,AWRK
+	ld	a,(a_pn)
+	ld	b,a
+	ld	d,0
+dp_s:	ld	a,(hl)
+	cp	c
+	jr	z,dp_hit
+	inc	hl
+	inc	d
+	djnz	dp_s
+	jr	dp_k
+dp_hit:	ld	a,d
+	ld	(a_ps),a
+	jr	dp_ok
+dp_u:	ld	a,(a_ps)
+	or	a
+	jr	z,dp_k
+	dec	a
+	ld	(a_ps),a
+	ld	hl,a_pt
+	cp	(hl)
+	jr	nc,dp_rd
+	ld	(hl),a
+	jr	dp_rd
+dp_d:	ld	a,(a_ps)
+	inc	a
+	ld	hl,a_pn
+	cp	(hl)
+	jr	nc,dp_k
+	ld	(a_ps),a
+	ld	hl,a_pt
+	sub	(hl)
+	cp	8
+	jr	c,dp_rd
+	inc	(hl)
+dp_rd:	jp	dp_dr
+dp_ok:	ld	a,(a_ps)
+	ld	e,a
+	ld	d,0
+	ld	hl,AWRK
+	add	hl,de
+	ld	a,(a_pkr)
+	cp	(hl)
+	jp	z,draw_all_k
+	ld	a,(hl)
+	push	af
+	call	cur_panel
+	call	ixl_path
+	pop	af
+	ld	(hl),a
+	inc	hl
+	ld	(hl),':'
+	inc	hl
+	ld	(hl),'\'
+	inc	hl
+	ld	(hl),0
+	call	cur_panel
+	call	readdir
+	call	cur_panel
+	xor	a
+	ld	(ix+PS_CUR),a
+	ld	(ix+PS_CUR+1),a
+	ld	(ix+PS_TOP),a
+	ld	(ix+PS_TOP+1),a
+	jp	draw_all_k
+dp_mlt:	dw	DP_Y+18
+	db	11,8
+	dw	a_ps,a_pt,a_pn
+	db	0
 
 	include	"ovs_pick.inc"
 pk_mlt:	dw	88
