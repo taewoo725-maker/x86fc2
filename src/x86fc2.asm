@@ -6343,6 +6343,14 @@ ar_gpk:	ld	b,3
 ar_gpb:	ld	b,2
 	ld	a,6
 	jp	ov_go
+mn_gpick:
+	ld	b,5
+	ld	a,9
+	jp	ov_go
+mn_gback:
+	ld	b,3
+	ld	a,4
+	jp	ov_go
 k_qdir:	ld	b,0
 	jr	ovq
 k_nav:	ld	b,2

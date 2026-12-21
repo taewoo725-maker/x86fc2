@@ -428,6 +428,7 @@ q_mlt:	dw	17
 MB	equ	CPBIG
 MBMAX	equ	7900
 MR	equ	VBUF+128
+mp_rs	equ	VBUF+126		; result of the file list (slot 9)
 mn_sel	equ	MR
 mn_top	equ	MR+1
 mn_n	equ	MR+2
@@ -502,14 +503,7 @@ mn_v:	ld	(mn_p),a
 	ld	(hl),d
 	inc	hl
 	ld	(hl),0
-	ld	a,C_BG
-	ld	(fcol),a
-	ld	hl,(v_ht)
-	ld	(fh8),hl
-	ld	hl,0
-	ld	de,0
-	ld	bc,512
-	call	rcxh
+	call	mn_clr
 mn_dr:	call	mn_draw
 mn_k:	ld	hl,mn_mlt
 	call	dkeyl
@@ -1206,15 +1200,33 @@ me3:	xor	a
 	call	mn_pin
 	call	mn_save
 	jp	mn_dr
+mn_clr:	ld	a,C_BG
+	ld	(fcol),a
+	ld	hl,(v_ht)
+	ld	(fh8),hl
+	ld	hl,0
+	ld	de,0
+	ld	bc,512
+	jp	rcxh
+; Ins : pick a program first (slot 9 keeps the file list), then title and command
 mn_add:	ld	a,(mn_n)
 	cp	20
 	jp	nc,mn_k
 	call	mn_chk
 	jp	nz,mn_dr
-	xor	a
+	jp	mn_gpick
+; back from the file list : mp_rs = 0 cancelled, 1 type it by hand, 2 mn_tb / mn_cb are filled
+mn_pkb:	call	mn_load			; the file list used the INI buffer : read it again
+	call	mn_clr
+	call	mn_draw
+	ld	a,(mp_rs)
+	or	a
+	jp	z,mn_k
+	dec	a
+	jr	nz,ma1
 	ld	(mn_tb),a
 	ld	(mn_cb),a
-	call	mn_ask
+ma1:	call	mn_ask
 	jp	c,mn_dr
 	xor	a			; the new line goes last; a last line without a line end gets one first
 	ld	(mn_pre),a

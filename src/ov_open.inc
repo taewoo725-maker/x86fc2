@@ -1294,3 +1294,67 @@ om_mlt:	dw	88
 	db	11,3
 	dw	oa_sel,oa_top,oa_n
 	db	0
+
+; ---------------------------------------------------------------- menu Ins (called from slot 4 through mn_gpick): pick a program
+; mp_rs = 0 cancelled, 1 type it by hand, 2 chosen : mp_cb = "path %s", mp_tb = its name as the title (the same places as mn_cb / mn_tb of slot 4)
+mp_rs	equ	VBUF+126
+mp_tb	equ	VBUF+216
+mp_cb	equ	VBUF+232
+mp_run:	call	cur_panel
+	call	ixl_path
+	ld	de,oa_path
+	call	copy_z
+	dec	de
+	ld	a,(de)
+	inc	de
+	cp	'\'
+	jr	z,mp_r1
+	ld	a,'\'
+	ld	(de),a
+	inc	de
+mp_r1:	ld	a,'x'
+	ld	(de),a
+	inc	de
+	xor	a
+	ld	(de),a
+	call	pf_pick
+	ld	a,0
+	jr	c,mp_o
+	ld	a,1
+	jr	z,mp_o
+	ld	a,2
+mp_o:	ld	(mp_rs),a
+	cp	2
+	jp	nz,mn_gback
+	ld	hl,oa_in
+	ld	de,mp_cb
+	call	copy_z
+	ld	hl,oa_in
+	ld	d,h
+	ld	e,l
+mp_s:	ld	a,(hl)
+	or	a
+	jr	z,mp_t
+	inc	hl
+	cp	'\'
+	jr	nz,mp_s
+	ld	d,h
+	ld	e,l
+	jr	mp_s
+mp_t:	ex	de,hl
+	ld	de,mp_tb
+	ld	b,12
+mp_c:	ld	a,(hl)
+	cp	'.'
+	jr	z,mp_e
+	cp	' '
+	jr	z,mp_e
+	or	a
+	jr	z,mp_e
+	ld	(de),a
+	inc	hl
+	inc	de
+	djnz	mp_c
+mp_e:	xor	a
+	ld	(de),a
+	jp	mn_gback
