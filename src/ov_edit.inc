@@ -56,6 +56,7 @@ e_cbn	equ	EV+210
 e_bf	equ	EV+212
 e_nup	equ	EV+213
 e_sl	equ	EV+214
+e_hin	equ	EV+215
 CB	equ	VBUF+2048
 hk_xon	equ	EV+216
 hk_st	equ	EV+217
@@ -75,6 +76,7 @@ e_svx	equ	EV+123
 e_sr	equ	EV+124
 
 ed_main:
+	call	ul_init
 	ld	hl,(v_iy)
 	ld	de,VY0
 	or	a
@@ -171,6 +173,7 @@ ek0a:	call	hk_key
 ek0n:	xor	a
 	ld	(hk_st),a
 	ld	a,c
+	call	e_selk			; Shift + cursor keys select (COM)
 ek1:	cp	1Bh
 	jp	z,e_esc
 	cp	13h
@@ -223,8 +226,28 @@ ek2:	cp	20h
 	jp	c,el_top
 	cp	7Fh
 	jp	nc,el_top
-ek3:	call	e_ins
+ek3:	push	af
+	call	e_dsel
+	pop	af
+	call	e_ins
 	jp	el_top
+
+; a Shift selection is removed (typing replaces it, BS / Del delete it) : Z = it was removed
+e_dsel:	ld	a,(e_bf)
+	cp	2
+	ret	nz
+	call	e_blk
+	jr	nc,eds1
+	or	1			; empty or too big: nothing removed (NZ)
+	ret
+eds1:	ld	(e_cp),hl
+	call	e_delw
+	xor	a
+	ld	(e_bf),a
+	inc	a
+	ld	(e_full),a
+	xor	a
+	ret
 
 a_lt:	ld	hl,(e_cp)
 	ld	de,EB
@@ -301,7 +324,9 @@ a_dn:	ld	hl,(e_cp)
 	ld	a,1
 	ld	(e_kgc),a
 	ret
-a_bs:	ld	hl,(e_cp)
+a_bs:	call	e_dsel
+	jp	z,el_top
+	ld	hl,(e_cp)
 	ld	de,EB
 	or	a
 	sbc	hl,de
@@ -318,7 +343,9 @@ a_bs:	ld	hl,(e_cp)
 	ex	de,hl
 	call	e_del
 	jp	el_top
-a_del:	ld	hl,(e_cp)
+a_del:	call	e_dsel
+	jp	z,el_top
+	ld	hl,(e_cp)
 	ld	de,(e_end)
 	or	a
 	sbc	hl,de
@@ -336,117 +363,8 @@ a_del:	ld	hl,(e_cp)
 
 
 ; ---------------------------------------------------------------- line / block commands
-; ---- one step undo: the last edit = at e_up: e_ui bytes were inserted / e_ur bytes (saved in UB) were removed
-; BC bytes were just inserted at the cursor
-eu1:	ld	hl,(e_ur)
-	ld	a,h
-	or	l
-	jr	z,eu2
-	ld	hl,(e_ui)
-	ld	a,h
-	or	l
-	jr	nz,eun
-	ld	hl,(e_up)
-	ld	de,(e_cp)
-	or	a
-	sbc	hl,de
-	jr	nz,eun
-	ld	(e_ui),bc
-	ret
-eu2:
-	ld	hl,(e_up)
-	ld	de,(e_ui)
-	add	hl,de
-	ld	de,(e_cp)
-	or	a
-	sbc	hl,de
-	jr	nz,eun
-	ld	hl,(e_ui)
-	add	hl,bc
-	ld	(e_ui),hl
-	ret
-eun:	ld	hl,(e_cp)
-	ld	(e_up),hl
-	ld	(e_ui),bc
-	ld	hl,0
-	ld	(e_ur),hl
-	ret
-; HL bytes start, BC length : about to be removed
-eu_d:	ld	(e_up),hl
-	ld	de,0
-	ld	(e_ui),de
-	ld	a,b
-	cp	8
-	jr	c,eud1
-	ld	(e_ur),de
-	ret
-eud1:	ld	(e_ur),bc
-	ld	de,UB
-	ldir
-	ret
-; Ctrl+Z
-a_undo:	ld	hl,(e_ui)
-	ld	de,(e_ur)
-	ld	a,h
-	or	l
-	or	d
-	or	e
-	jp	z,el_top
-	ld	hl,(e_ui)
-	push	hl
-	ld	hl,(e_ur)
-	push	hl
-	ld	hl,(e_up)
-	push	hl
-	ld	(e_cp),hl
-	ld	bc,(e_ur)
-	ld	a,b
-	or	c
-	jr	z,au1
-	ld	hl,UB
-	call	e_insb
-	pop	de
-	push	de
-	ld	hl,(e_cp)
-	or	a
-	sbc	hl,de
-	jr	nz,au1
-	pop	hl
-	pop	hl
-	pop	hl
-	jp	el_top
-au1:	pop	hl
-	pop	de
-	pop	bc
-	ld	(e_up),hl
-	ld	(e_ui),de
-	ld	(e_ur),bc
-	push	hl
-	add	hl,de
-	ld	a,b
-	cp	8
-	jr	c,au2
-	ld	de,0
-	ld	(e_ui),de
-	ld	(e_ur),de
-	jr	au4
-au2:	ld	a,b
-	or	c
-	jr	z,au4
-	push	bc
-	push	hl
-	ld	de,UB
-	ldir
-	pop	hl
-	pop	bc
-au4:	ld	a,b
-	or	c
-	call	nz,e_delc
-	pop	hl
-	ld	(e_cp),hl
-	ld	a,1
-	ld	(e_full),a
-	ld	(e_dirty),a
+; Ctrl+Z undo, Shift+Ctrl+Z redo : the undo log lives in the COM (ul_key)
+a_undo:	call	ul_key
 	jp	el_top
 ; Ctrl+G : go to line
 a_goto:	ld	hl,e_tgo
@@ -551,8 +469,10 @@ e_insb:	ld	(e_lo),hl
 	ld	hl,e_fulm
 	ld	(e_msg),hl
 	ret
-ib1:	ld	bc,(e_hi)
-	call	eu1
+ib1:	ld	hl,(e_lo)
+	ld	de,(e_cp)
+	ld	bc,(e_hi)
+	call	ul_ins
 	ld	hl,(e_end)
 	ld	de,(e_cp)
 	or	a
@@ -593,7 +513,7 @@ a_rep:	call	e_bpat
 ar0:	ld	a,(e_pl)
 	ld	(e_sl),a
 	ld	hl,e_pat
-	ld	de,e_str
+	ld	de,UB
 	ld	bc,26
 	ldir
 	xor	a
@@ -608,16 +528,24 @@ ar0:	ld	a,(e_pl)
 	ld	(e_nup),a
 	ld	(e_o),a
 	pop	af
-	jr	nz,ar1
+	jp	nz,ar1
 	call	e_cbpat
 	jp	z,el_top
 ar1:	ld	hl,(e_cp)
-	ld	de,e_str
+	ld	de,UB
 	ld	a,(e_sl)
 	call	e_scan
-	jr	c,ar9
+	jp	c,ar9
 	ld	(e_cp),hl
-	ld	a,(e_sl)
+	ld	a,(e_o)
+	or	a
+	jp	m,ar2
+	call	ar_q
+	dec	a
+	jp	z,ar1
+	dec	a
+	jp	z,ar9
+ar2:	ld	a,(e_sl)
 	ld	c,a
 	ld	b,0
 	call	e_delw
@@ -626,9 +554,56 @@ ar1:	ld	hl,(e_cp)
 	ld	c,a
 	ld	b,0
 	call	e_insb
-	ld	a,1
-	ld	(e_o),a
+	ld	hl,e_o
+	set	0,(hl)
 	jr	ar1
+; one by one : mark the match, ask.  A = 0 replace (cursor at the match), 1 skip, 2 stop
+ar_q:	ld	a,(e_sl)
+	ld	c,a
+	ld	b,0
+	ld	hl,(e_cp)
+	ld	(e_bm),hl
+	add	hl,bc
+	ld	(e_cp),hl
+	ld	a,1
+	ld	(e_bf),a
+	ld	hl,e_rq
+	ld	(e_msg),hl
+	call	e_brng
+	call	e_fix
+	call	e_paint
+	call	e_foot
+aq_k:	call	dkey
+	or	a
+	jr	nz,aq_g
+	ei
+	halt
+	jr	aq_k
+aq_g:	call	up_a
+	cp	'Y'
+	jr	z,aq_y
+	cp	'A'
+	jr	z,aq_a
+	cp	'N'
+	jr	z,aq_n
+	cp	1Bh
+	jr	nz,aq_k
+	ld	a,2
+	jr	aq_x
+aq_a:	ld	hl,e_o
+	set	7,(hl)
+aq_y:	ld	hl,(e_bm)
+	ld	(e_cp),hl
+	xor	a
+	jr	aq_x
+aq_n:	ld	a,1
+aq_x:	ld	b,a
+	xor	a
+	ld	(e_bf),a
+	inc	a
+	ld	(e_full),a
+	ld	a,b
+	ret
 ar9:	ld	hl,e_nf
 	ld	a,(e_o)
 	or	a
@@ -719,24 +694,7 @@ eb_big:	ld	de,e_cbf
 eb_m:	ld	(e_msg),de
 	scf
 	ret
-; ---- line number (1 based) of the cursor -> HL
-e_lnum:	ld	hl,EB
-	ld	de,(e_cp)
-	ld	bc,1
-eln1:	or	a
-	push	hl
-	sbc	hl,de
-	pop	hl
-	jr	nc,eln2
-	ld	a,(hl)
-	inc	hl
-	cp	0Ah
-	jr	nz,eln1
-	inc	bc
-	jr	eln1
-eln2:	ld	h,b
-	ld	l,c
-	ret
+; (e_lnum : line number of the cursor, lives in the COM next to e_selk)
 ; ---- Han/Eng lamp
 bios:	ld	iy,(0FCC0h)
 	call	001Ch
@@ -777,8 +735,10 @@ e_ins:	ld	(e_tmp),a
 	ld	hl,e_fulm
 	ld	(e_msg),hl
 	ret
-ei1:	ld	bc,1
-	call	eu1
+ei1:	ld	hl,e_tmp
+	ld	de,(e_cp)
+	ld	bc,1
+	call	ul_ins
 	ld	hl,(e_end)
 	ld	de,(e_cp)
 	or	a
@@ -818,7 +778,7 @@ e_del:	ld	a,(hl)
 ed1:	ld	b,0
 e_delw:	push	hl
 	push	bc
-	call	eu_d
+	call	ul_del
 	pop	bc
 	pop	hl
 e_delc:	ld	d,h
@@ -1687,6 +1647,10 @@ es_x:	pop	de
 
 ; footer line input of the search text : Z = empty
 e_inp:	ld	(e_tmp),hl
+	ld	a,1
+	ld	(e_hin),a
+	xor	a
+	ld	(hk_st),a
 ei_d:	ld	a,C_BG
 	ld	(fcol),a
 	ld	hl,0
@@ -1704,15 +1668,59 @@ ei_d:	ld	a,C_BG
 	call	puts
 	ld	a,C_TX
 	ld	(tcol),a
-	ld	hl,e_pat
-	call	puts
+	call	e_pps
+	ld	hl,460
+	ld	(tx),hl
+	ld	a,C_AC
+	ld	(tcol),a
+	ld	hl,e_me
+	ld	a,(hk_xon)
+	or	a
+	jr	z,ei_m
+	ld	hl,e_mh
+ei_m:	call	puts
 ei_k:	call	dkey
 	or	a
 	jr	nz,ei_g
-	ei
+	ld	a,(KANAST)
+	or	a
+	jr	z,ei_w
+	jr	ei_tg
+ei_w:	ei
 	halt
 	jr	ei_k
-ei_g:	cp	0Dh
+ei_tg:	xor	a
+	ld	(KANAST),a
+	ld	(hk_st),a
+	ld	a,(hk_xon)
+	xor	1
+	ld	(hk_xon),a
+	call	hk_led
+	jp	ei_d
+ei_g:	ld	c,a
+	cp	9
+	jr	z,ei_tg
+ei_g1:	ld	a,(hk_xon)
+	or	a
+	jr	z,ei_n
+	ld	a,c
+	cp	8
+	jr	nz,ei_h
+	ld	a,(hk_st)
+	or	a
+	jr	z,ei_n
+	call	hk_cbs
+	jp	ei_d
+ei_h:	ld	a,(e_pl)
+	cp	22
+	jr	nc,ei_n
+	ld	a,c
+	call	hk_key
+	jp	c,ei_d
+ei_n:	xor	a
+	ld	(hk_st),a
+	ld	a,c
+	cp	0Dh
 	jr	z,ei_ok
 	cp	1Bh
 	jr	z,ei_no
@@ -1743,21 +1751,47 @@ ei_g:	cp	0Dh
 	jp	ei_d
 ei_bs:	ld	a,(e_pl)
 	or	a
-	jr	z,ei_k
-	dec	a
-	ld	(e_pl),a
+	jp	z,ei_k
+ei_b1:	dec	a
 	ld	e,a
 	ld	d,0
 	ld	hl,e_pat
 	add	hl,de
+	ld	c,(hl)
 	ld	(hl),0
+	ld	a,c
+	and	0C0h
+	cp	80h
+	ld	a,e
+	jr	nz,ei_b2
+	or	a
+	jr	nz,ei_b1
+ei_b2:	ld	(e_pl),a
 	jp	ei_d
 ei_no:	xor	a
 	ld	(e_pl),a
 	ld	(e_pat),a
-ei_ok:	ld	a,(e_pl)
+ei_ok:	xor	a
+	ld	(e_hin),a
+	ld	(hk_st),a
+	ld	a,(e_pl)
 	or	a
 	ret
+; the pattern (UTF-8) at (tx),(ty)
+e_pps:	ld	hl,e_pat
+eps1:	ld	a,(hl)
+	or	a
+	ret	z
+	call	e_dec
+	push	hl
+	cp	2
+	jr	z,eps2
+	ld	a,b
+	call	put_lat
+	jr	eps3
+eps2:	call	put_han
+eps3:	pop	hl
+	jr	eps1
 
 ; ---------------------------------------------------------------- leave / save
 e_esc:	ld	a,(e_dirty)
@@ -1837,7 +1871,7 @@ hk_l1:	ld	e,b
 	ld	c,a
 	ld	hl,hk_cj
 	ld	e,11
-	call	hk_fab
+	call	ex_fab
 	jr	nz,hk_new
 	inc	hl
 	inc	hl
@@ -1878,7 +1912,7 @@ hk_vow:	and	7Fh
 	ld	b,a
 	ld	hl,hk_cj
 	ld	e,11
-	call	hk_fr
+	call	ex_fr
 	jr	nz,hz_hv3s
 	ld	a,(hl)
 	ld	(hk_jong),a
@@ -1907,7 +1941,7 @@ hz_hv2:	ld	a,(hk_jung)
 	ld	c,a
 	ld	hl,hk_cv
 	ld	e,7
-	call	hk_fab
+	call	ex_fab
 	jr	nz,hz_hv_ie
 	inc	hl
 	inc	hl
@@ -1942,12 +1976,23 @@ hk_cbs:	ld	a,(hk_st)
 	jr	z,hz_hb2
 	xor	a
 	ld	(hk_st),a
-	jp	a_bs
+	ld	a,(e_hin)
+	or	a
+	jp	z,a_bs
+	ld	a,(e_pl)
+	sub	3
+	ld	(e_pl),a
+	ld	e,a
+	ld	d,0
+	ld	hl,e_pat
+	add	hl,de
+	ld	(hl),0
+	ret
 hz_hb3:	ld	a,(hk_jong)
 	ld	b,a
 	ld	hl,hk_cj
 	ld	e,11
-	call	hk_fr
+	call	ex_fr
 	jr	nz,hz_hb3n
 	ld	a,(hl)
 	ld	(hk_jong),a
@@ -1962,7 +2007,7 @@ hz_hb2:	ld	a,(hk_jung)
 	ld	b,a
 	ld	hl,hk_cv
 	ld	e,7
-	call	hk_fr
+	call	ex_fr
 	jr	nz,hz_hb2n
 	ld	a,(hl)
 	ld	(hk_jung),a
@@ -1975,111 +2020,46 @@ hz_hb2n:
 	jp	hk_put
 ; table search: HL = table (3-byte items), E = count : Z found, HL = item start
 ; hk_fab: first two bytes = B, C    hk_fr: third byte = B
-hk_fab:	ld	a,(hl)
-	cp	b
-	jr	nz,hz_fab_n
-	inc	hl
-	ld	a,(hl)
-	dec	hl
-	cp	c
-	ret	z
-hz_fab_n:
-	inc	hl
-	inc	hl
-	inc	hl
-	dec	e
-	jr	nz,hk_fab
-	or	1
-	ret
-hk_fr:	inc	hl
-	inc	hl
-	ld	a,(hl)
-	dec	hl
-	dec	hl
-	cp	b
-	ret	z
-	inc	hl
-	inc	hl
-	inc	hl
-	dec	e
-	jr	nz,hk_fr
-	or	1
-	ret
-; state -> HL = syllable U+AC00 + ((initial * 21 + medial) * 28 + final)
-hk_calc:
-	ld	a,(hk_jung)
-	cp	0FFh
-	jr	nz,hz_kc_1
-	ld	a,18
-hz_kc_1:
-	ld	e,a
-	ld	d,0
-	ld	a,(hk_cho)
-	ld	c,a
-	ld	b,0
-	ld	h,b
-	ld	l,c
-	add	hl,hl
-	add	hl,hl
-	add	hl,bc
-	add	hl,hl
-	add	hl,hl
-	add	hl,bc
-	add	hl,de
-	add	hl,hl
-	add	hl,hl
-	ld	d,h
-	ld	e,l
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
+hk_app:	ld	a,(e_hin)
 	or	a
-	sbc	hl,de
-	ld	a,(hk_jong)
+	jr	z,hka_t
+	ld	a,(e_pl)
+	add	a,3
+	ld	(e_pl),a
 	ld	e,a
 	ld	d,0
+	ld	hl,e_pat
 	add	hl,de
-	ld	de,0AC00h
-	add	hl,de
-	ret
-hk_app:	ld	a,0E0h
+	ld	(hl),0
+	jr	hk_put
+hka_t:	ld	a,0E0h
 	call	e_ins
 	ld	a,80h
 	call	e_ins
 	call	e_ins
-hk_put:	call	hk_calc
-	ld	de,(e_cp)
+hk_put:	call	ex_calc
+	ld	a,(e_hin)
+	or	a
+	jr	z,hkp_t
+	ld	a,(e_pl)
+	sub	3
+	ld	e,a
+	ld	d,0
+	ld	bc,e_pat
+	ex	de,hl
+	add	hl,bc
+	ex	de,hl
+	call	ex_w3
+	scf
+	ret
+hkp_t:	ld	de,(e_cp)
 	dec	de
 	dec	de
 	dec	de
-	call	e_w3
+	call	ex_w3
 	ld	a,1
 	ld	(e_dirty),a
 	scf
-	ret
-; HL = code point, DE = dest : 3 byte UTF-8
-e_w3:	ld	a,h
-	rrca
-	rrca
-	rrca
-	rrca
-	and	0Fh
-	or	0E0h
-	ld	(de),a
-	inc	de
-	add	hl,hl
-	add	hl,hl
-	ld	a,h
-	and	3Fh
-	or	80h
-	ld	(de),a
-	inc	de
-	ld	a,l
-	srl	a
-	srl	a
-	and	3Fh
-	or	80h
-	ld	(de),a
 	ret
 
 t_col:	db	"Col ",0

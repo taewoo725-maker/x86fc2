@@ -3098,6 +3098,558 @@ kilbuf:	ld	iy,(0FCC0h)
 	ld	ix,0156h
 	jp	001Ch
 
+; Hangul automaton helpers (moved out of slot 5)
+x_cho	equ	ES+218
+x_jung	equ	ES+219
+x_jong	equ	ES+220
+ex_fab:	ld	a,(hl)
+	cp	b
+	jr	nz,ex_fabn
+	inc	hl
+	ld	a,(hl)
+	dec	hl
+	cp	c
+	ret	z
+ex_fabn:
+	inc	hl
+	inc	hl
+	inc	hl
+	dec	e
+	jr	nz,ex_fab
+	or	1
+	ret
+ex_fr:	inc	hl
+	inc	hl
+	ld	a,(hl)
+	dec	hl
+	dec	hl
+	cp	b
+	ret	z
+	inc	hl
+	inc	hl
+	inc	hl
+	dec	e
+	jr	nz,ex_fr
+	or	1
+	ret
+; state -> HL = syllable U+AC00 + ((initial * 21 + medial) * 28 + final)
+ex_calc:
+	ld	a,(x_jung)
+	cp	0FFh
+	jr	nz,ex_kc1
+	ld	a,18
+ex_kc1:
+	ld	e,a
+	ld	d,0
+	ld	a,(x_cho)
+	ld	c,a
+	ld	b,0
+	ld	h,b
+	ld	l,c
+	add	hl,hl
+	add	hl,hl
+	add	hl,bc
+	add	hl,hl
+	add	hl,hl
+	add	hl,bc
+	add	hl,de
+	add	hl,hl
+	add	hl,hl
+	ld	d,h
+	ld	e,l
+	add	hl,hl
+	add	hl,hl
+	add	hl,hl
+	or	a
+	sbc	hl,de
+	ld	a,(x_jong)
+	ld	e,a
+	ld	d,0
+	add	hl,de
+	ld	de,0AC00h
+	add	hl,de
+	ret
+; HL = code point, DE = dest : 3 byte UTF-8
+ex_w3:	ld	a,h
+	rrca
+	rrca
+	rrca
+	rrca
+	and	0Fh
+	or	0E0h
+	ld	(de),a
+	inc	de
+	add	hl,hl
+	add	hl,hl
+	ld	a,h
+	and	3Fh
+	or	80h
+	ld	(de),a
+	inc	de
+	ld	a,l
+	srl	a
+	srl	a
+	and	3Fh
+	or	80h
+	ld	(de),a
+	ret
+
+; ---- editor (slot 5) : Shift + cursor keys select text.  The editor variables live at VBUF+VBSZ (= ov_edit.inc EV)
+ES	equ	VBUF+VBSZ
+es_full	equ	ES+20
+es_bm	equ	ES+208
+es_bf	equ	ES+212
+; A = key just read : on a cursor-moving key start the selection (Shift held, mark = cursor, es_bf = 2) or drop a Shift
+; selection (no Shift) ; A is kept
+e_selk:	push	af
+	push	bc
+	push	hl
+	ld	hl,es_ktab
+	ld	bc,8
+	cpir
+	jr	nz,es_x
+	push	ix
+	ld	a,6
+	call	snsmat
+	pop	ix
+	and	1			; 0 = Shift is down
+	ld	a,(es_bf)
+	jr	z,es_s
+	cp	2
+	jr	nz,es_x
+	xor	a
+	ld	(es_bf),a
+	inc	a
+	ld	(es_full),a
+	jr	es_x
+es_s:	or	a
+	jr	nz,es_x
+	ld	hl,(ES)
+	ld	(es_bm),hl
+	ld	a,2
+	ld	(es_bf),a
+es_x:	pop	hl
+	pop	bc
+	pop	af
+	ret
+es_ktab: db	1Ch,1Dh,1Eh,1Fh,0Bh,18h,10h,0Eh
+; ---- editor undo / redo.  The log lives in VRAM 38000h..3FFFFh (page 3, offsets 0..7FFFh here), a stack of records
+;   L(2) pos(2) rl(2) il(2) R(rl) I(il) L(2)   undo = remove I at pos, put R back ; redo = the other way round
+;   ul_top = end of the undo part, ul_end = end of the redo part.  A new change drops the redo part.
+es_end	equ	ES+4
+es_lim	equ	ES+6
+es_kgc	equ	ES+26
+es_dirty equ	ES+21
+es_msg	equ	ES+36
+UB	equ	VBUF			; staging for the text of a record (2 KB, the clipboard follows)
+ul_top	equ	ulv
+ul_end	equ	ulv+2
+ul_hL	equ	ulv+4
+ul_hp	equ	ulv+6
+ul_hr	equ	ulv+8
+ul_hi	equ	ulv+10
+ul_p	equ	ulv+12
+ul_n	equ	ulv+14
+ul_dp	equ	ulv+16
+ul_k	equ	ulv+18
+ul_s	equ	ulv+20
+ul_init:
+	ld	hl,0
+	ld	(ul_top),hl
+	ld	(ul_end),hl
+	ret
+; log write : HL = log offset, DE = source, BC = count
+ul_wr:	ld	a,b
+	or	c
+	ret	z
+	push	bc
+	push	de
+	set	7,h
+	ld	c,3
+	di
+	call	vwr
+	pop	hl
+	pop	bc
+uw1:	ld	a,(hl)
+	out	(98h),a
+	inc	hl
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,uw1
+	ei
+	ret
+; log read : HL = log offset, DE = destination, BC = count
+ul_rd:	ld	a,b
+	or	c
+	ret	z
+	push	bc
+	push	de
+	set	7,h
+	ld	c,3
+	di
+	call	vrd
+	pop	de
+	pop	bc
+ur1:	in	a,(98h)
+	ld	(de),a
+	inc	de
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,ur1
+	ei
+	ret
+; header of the record starting at HL -> ul_hL..ul_hi
+ul_rh:	ld	de,ul_hL
+	ld	bc,8
+	jr	ul_rd
+; a change is about to be made : insertion of BC bytes at DE (the bytes are at HL) / removal of BC bytes at HL
+ul_ins:	push	af
+	push	bc
+	push	de
+	push	hl
+	ld	(ul_p),de
+	ld	(ul_dp),hl
+	ld	(ul_n),bc
+	xor	a
+	jr	ul_go
+ul_del:	push	af
+	push	bc
+	push	de
+	push	hl
+	ld	(ul_p),hl
+	ld	(ul_dp),hl
+	ld	(ul_n),bc
+	ld	a,1
+ul_go:	ld	(ul_k),a
+	call	ul_rec
+	pop	hl
+	pop	de
+	pop	bc
+	pop	af
+	ret
+ul_rec:	ld	hl,(ul_n)
+	ld	a,h
+	or	l
+	ret	z
+	ld	de,2041
+	or	a
+	sbc	hl,de
+	jp	nc,ul_init		; too big to keep : forget the history
+	ld	hl,(ul_top)
+	ld	a,h
+	or	l
+	jp	z,ur_new
+	ld	de,(ul_end)
+	or	a
+	sbc	hl,de
+	jp	nz,ur_new		; a redo part exists : start a new record
+	ld	hl,(ul_top)
+	dec	hl
+	dec	hl
+	ld	de,ul_hL
+	ld	bc,2
+	call	ul_rd
+	ld	hl,(ul_top)
+	ld	de,(ul_hL)
+	or	a
+	sbc	hl,de
+	ld	(ul_s),hl
+	call	ul_rh
+	ld	hl,(ul_hL)		; keep a record below 138 bytes
+	ld	de,(ul_n)
+	add	hl,de
+	ld	de,139
+	or	a
+	sbc	hl,de
+	jp	nc,ur_new
+	ld	hl,(ul_top)
+	ld	de,(ul_n)
+	add	hl,de
+	jp	c,ur_new
+	ld	de,8001h
+	or	a
+	sbc	hl,de
+	jp	nc,ur_new
+	ld	a,(ul_k)
+	or	a
+	jr	nz,ur_dk
+	ld	hl,(ul_hr)		; insertion : the last record is an insertion, directly in front of this one
+	ld	a,h
+	or	l
+	jp	nz,ur_new
+	ld	hl,(ul_hp)
+	ld	de,(ul_hi)
+	add	hl,de
+	ld	de,(ul_p)
+	or	a
+	sbc	hl,de
+	jp	nz,ur_new
+	ld	hl,(ul_hi)
+	ld	de,(ul_n)
+	add	hl,de
+	ld	(ul_hi),hl
+	jr	ur_ap
+ur_dk:	ld	hl,(ul_hi)		; removal : the last record removed text at the same place
+	ld	a,h
+	or	l
+	jp	nz,ur_new
+	ld	hl,(ul_hp)
+	ld	de,(ul_p)
+	or	a
+	sbc	hl,de
+	jp	nz,ur_new
+	ld	hl,(ul_hr)
+	ld	de,(ul_n)
+	add	hl,de
+	ld	(ul_hr),hl
+ur_ap:	ld	hl,(ul_top)		; append the bytes in place of the trailer
+	dec	hl
+	dec	hl
+	ld	de,(ul_dp)
+	ld	bc,(ul_n)
+	call	ul_wr
+	ld	hl,(ul_hL)
+	ld	de,(ul_n)
+	add	hl,de
+	ld	(ul_hL),hl
+	ld	hl,(ul_top)
+	ld	de,(ul_n)
+	add	hl,de
+	ld	(ul_top),hl
+	ld	(ul_end),hl
+	dec	hl
+	dec	hl
+	ld	de,ul_hL
+	ld	bc,2
+	call	ul_wr
+	ld	hl,(ul_s)
+	ld	de,ul_hL
+	ld	bc,8
+	jp	ul_wr
+ur_new:	ld	hl,(ul_n)
+	ld	de,10
+	add	hl,de
+	ld	(ul_hL),hl
+	ld	de,(ul_top)
+	add	hl,de
+	ld	de,8001h
+	or	a
+	sbc	hl,de
+	jr	c,ur_n1
+	call	ul_init			; log full : start again
+ur_n1:	ld	hl,(ul_p)
+	ld	(ul_hp),hl
+	ld	hl,0
+	ld	(ul_hr),hl
+	ld	(ul_hi),hl
+	ld	hl,(ul_n)
+	ld	a,(ul_k)
+	or	a
+	jr	z,ur_n2
+	ld	(ul_hr),hl
+	jr	ur_n3
+ur_n2:	ld	(ul_hi),hl
+ur_n3:	ld	hl,(ul_top)
+	ld	de,ul_hL
+	ld	bc,8
+	call	ul_wr
+	ld	hl,(ul_top)
+	ld	de,8
+	add	hl,de
+	ld	de,(ul_dp)
+	ld	bc,(ul_n)
+	call	ul_wr
+	ld	hl,(ul_top)
+	ld	de,(ul_n)
+	add	hl,de
+	ld	de,8
+	add	hl,de
+	ld	de,ul_hL
+	ld	bc,2
+	call	ul_wr
+	ld	hl,(ul_top)
+	ld	de,(ul_hL)
+	add	hl,de
+	ld	(ul_top),hl
+	ld	(ul_end),hl
+	ret
+; Ctrl+Z = undo, Shift+Ctrl+Z = redo
+ul_key:	push	ix
+	ld	a,6
+	call	snsmat
+	pop	ix
+	and	1
+	jr	z,ul_redo
+ul_undo:
+	ld	hl,(ul_top)
+	ld	a,h
+	or	l
+	ld	hl,e_nou
+	jp	z,ul_msg
+	ld	hl,(ul_top)
+	dec	hl
+	dec	hl
+	ld	de,ul_hL
+	ld	bc,2
+	call	ul_rd
+	ld	hl,(ul_top)
+	ld	de,(ul_hL)
+	or	a
+	sbc	hl,de
+	ld	(ul_s),hl
+	call	ul_rh
+	ld	hl,(ul_hi)		; the text now in place of the insertion goes into the log (a redo needs it)
+	ld	a,h
+	or	l
+	jr	z,uu1
+	ld	hl,(ul_s)
+	ld	de,8
+	add	hl,de
+	ld	de,(ul_hr)
+	add	hl,de
+	ld	de,(ul_hp)
+	ld	bc,(ul_hi)
+	call	ul_wr
+uu1:	ld	hl,(ul_s)
+	ld	de,8
+	add	hl,de
+	ld	(ul_dp),hl		; insert the removed text
+	ld	hl,(ul_hi)
+	ld	(ul_n),hl		; remove this many
+	ld	hl,(ul_hr)
+	call	ul_apply
+	ret	c
+	ld	hl,(ul_s)
+	ld	(ul_top),hl
+	ret
+ul_redo:
+	ld	hl,(ul_top)
+	ld	de,(ul_end)
+	or	a
+	sbc	hl,de
+	ld	hl,e_nor
+	jp	z,ul_msg
+	ld	hl,(ul_top)
+	call	ul_rh
+	ld	hl,(ul_top)
+	ld	de,8
+	add	hl,de
+	ld	de,(ul_hr)
+	add	hl,de
+	ld	(ul_dp),hl
+	ld	hl,(ul_hr)
+	ld	(ul_n),hl
+	ld	hl,(ul_hi)
+	call	ul_apply
+	ret	c
+	ld	hl,(ul_top)
+	ld	de,(ul_hL)
+	add	hl,de
+	ld	(ul_top),hl
+	ret
+ul_msg:	ld	(es_msg),hl
+	ret
+; HL = bytes to insert (log text at ul_dp), ul_n = bytes to remove at ul_hp : C = no room
+ul_apply:
+	ld	(ul_k),hl
+	ld	hl,(es_end)
+	ld	de,(ul_n)
+	or	a
+	sbc	hl,de
+	ld	de,(ul_k)
+	add	hl,de
+	ld	de,(es_lim)
+	or	a
+	sbc	hl,de
+	jr	c,ua_ok
+	ld	hl,e_ulf
+	call	ul_msg
+	scf
+	ret
+ua_ok:	ld	hl,(ul_dp)
+	ld	de,UB
+	ld	bc,(ul_k)
+	call	ul_rd
+	ld	hl,(ul_hp)
+	ld	de,(ul_n)
+	add	hl,de			; HL = text after the removed part
+	push	hl
+	ld	de,(es_end)
+	ex	de,hl
+	or	a
+	sbc	hl,de			; HL = bytes of the tail
+	ld	b,h
+	ld	c,l
+	ld	hl,(ul_hp)
+	ld	de,(ul_k)
+	add	hl,de
+	ex	de,hl			; DE = where the tail goes
+	pop	hl			; HL = where it is now
+	ld	a,b
+	or	c
+	jr	z,ua_t
+	push	hl
+	or	a
+	sbc	hl,de
+	pop	hl
+	jr	z,ua_t
+	jr	c,ua_up
+	ldir
+	jr	ua_t
+ua_up:	add	hl,bc			; moving up : copy from the back
+	dec	hl
+	ex	de,hl
+	add	hl,bc
+	dec	hl
+	ex	de,hl
+	lddr
+ua_t:	ld	hl,UB
+	ld	de,(ul_hp)
+	ld	bc,(ul_k)
+	ld	a,b
+	or	c
+	jr	z,ua_e
+	ldir
+ua_e:	ld	hl,(es_end)
+	ld	de,(ul_n)
+	or	a
+	sbc	hl,de
+	ld	de,(ul_k)
+	add	hl,de
+	ld	(es_end),hl
+	ld	hl,(ul_hp)
+	ld	de,(ul_k)
+	add	hl,de
+	ld	(ES),hl
+	xor	a
+	ld	(es_bf),a
+	ld	(es_kgc),a
+	inc	a
+	ld	(es_full),a
+	ld	(es_dirty),a
+	or	a
+	ret
+; line number (1 based) of the cursor -> HL  (EB = ES+230 = start of the text)
+e_lnum:	ld	hl,ES+230
+	ld	de,(ES)
+	ld	bc,1
+eln1:	or	a
+	push	hl
+	sbc	hl,de
+	pop	hl
+	jr	nc,eln2
+	ld	a,(hl)
+	inc	hl
+	cp	0Ah
+	jr	nz,eln1
+	inc	bc
+	jr	eln1
+eln2:	ld	h,b
+	ld	l,c
+	ret
+
 ; function keys via keyboard matrix (BDOS cannot see F1-F10). Shift+F1..F5 = F6..F10.
 ; returns A = F number held (0 = none); on change redraws the key bar and flushes the key buffer
 fk_scan:
@@ -5868,7 +6420,8 @@ gp1	equ	gp0+68
 kd_er	equ	gp1+68		; last disk error code
 rd_er	equ	kd_er+1
 rd_msg	equ	rd_er+1		; 64 bytes: DOS error text
-OVBASE	equ	rd_msg+64
+ulv	equ	rd_msg+64	; 24 bytes: editor undo log variables
+OVBASE	equ	ulv+24
 OVSZ	equ	4096
 VBUF	equ	OVBASE+OVSZ
 VBSZ	equ	4096
