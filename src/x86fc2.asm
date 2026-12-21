@@ -546,6 +546,12 @@ scr_init:
 	ld	c,7
 	xor	a
 	call	vr
+	ld	c,12			; LFMM paints the glyph background with R#12 : must be 0 (transparent), other programs leave it set
+	xor	a
+	call	vr
+	ld	c,13
+	xor	a
+	call	vr
 	ld	c,8
 	ld	a,0Ah
 	call	vr
@@ -3193,6 +3199,318 @@ ex_w3:	ld	a,h
 	or	80h
 	ld	(de),a
 	ret
+
+; ---- menu line input Hangul (X86FC2 M35): the same automaton, writing EUC-KR into the line at (x_buf), its length at (x_lenp), max x_max
+x_kana	equ	0FCACh
+x_xon	equ	ES+216
+x_st	equ	ES+217
+x_c	equ	ES+221
+x_lo	equ	ES+100
+x_hi	equ	ES+102
+x_mid	equ	ES+104
+x_tg	equ	ES+106
+x_buf	equ	ES+108
+x_lenp	equ	ES+110
+x_max	equ	ES+112
+hx_key:	ld	c,a
+	and	0DFh
+	sub	'A'
+	cp	26
+	jp	nc,hx_no
+	ld	b,a
+	ld	a,c
+	cp	'a'
+	ld	hl,hk_map
+	jr	nc,hx_l1
+	ld	hl,hk_mapS
+hx_l1:	ld	e,b
+	ld	d,0
+	add	hl,de
+	ld	b,(hl)
+	ld	a,b
+	bit	7,a
+	jr	nz,hx_vow
+	ld	(x_c),a
+	ld	a,(x_st)
+	cp	2
+	jr	z,hxz_hc2
+	cp	3
+	jr	nz,hx_new
+	ld	a,(x_jong)
+	ld	b,a
+	ld	a,(x_c)
+	ld	c,a
+	ld	hl,hk_cj
+	ld	e,11
+	call	ex_fab
+	jr	nz,hx_new
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	ld	(x_jong),a
+	jp	hx_put
+hxz_hc2:	ld	a,(x_c)
+	ld	e,a
+	ld	d,0
+	ld	hl,hk_c2j
+	add	hl,de
+	ld	a,(hl)
+	cp	0FFh
+	jr	z,hx_new
+	ld	(x_jong),a
+	ld	a,3
+	ld	(x_st),a
+	jp	hx_put
+hx_new:	ld	a,(x_c)
+	ld	(x_cho),a
+	ld	a,0FFh
+	ld	(x_jung),a
+	xor	a
+	ld	(x_jong),a
+	inc	a
+	ld	(x_st),a
+	jp	hx_app
+hx_vow:	and	7Fh
+	ld	(x_c),a
+	ld	a,(x_st)
+	or	a
+	jr	z,hxz_hv_ie
+	cp	1
+	jr	z,hxz_hv1
+	cp	2
+	jr	z,hxz_hv2
+	ld	a,(x_jong)
+	ld	b,a
+	ld	hl,hk_cj
+	ld	e,11
+	call	ex_fr
+	jr	nz,hxz_hv3s
+	ld	a,(hl)
+	ld	(x_jong),a
+	inc	hl
+	ld	c,(hl)
+	jr	hxz_hv3g
+hxz_hv3s:
+	ld	a,(x_jong)
+	ld	e,a
+	ld	d,0
+	ld	hl,hk_j2c
+	add	hl,de
+	ld	c,(hl)
+	xor	a
+	ld	(x_jong),a
+hxz_hv3g:
+	push	bc
+	call	hx_put
+	pop	bc
+	ld	a,c
+	ld	(x_cho),a
+	jr	hxz_hv_n2
+hxz_hv2:	ld	a,(x_jung)
+	ld	b,a
+	ld	a,(x_c)
+	ld	c,a
+	ld	hl,hk_cv
+	ld	e,7
+	call	ex_fab
+	jr	nz,hxz_hv_ie
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	ld	(x_jung),a
+	jp	hx_put
+hxz_hv1:	ld	a,(x_c)
+	ld	(x_jung),a
+	ld	a,2
+	ld	(x_st),a
+	jp	hx_put
+hxz_hv_ie:
+	ld	a,11
+	ld	(x_cho),a
+hxz_hv_n2:
+	ld	a,(x_c)
+	ld	(x_jung),a
+	xor	a
+	ld	(x_jong),a
+	ld	a,2
+	ld	(x_st),a
+	jp	hx_app
+hx_no:	xor	a
+	ld	(x_st),a
+	or	a
+	ret
+; BS while composing: final -> medial -> initial -> the char
+hx_cbs:	ld	a,(x_st)
+	cp	3
+	jr	z,hxz_hb3
+	cp	2
+	jr	z,hxz_hb2
+	xor	a
+	ld	(x_st),a
+	ld	hl,(x_lenp)
+	ld	a,(hl)
+	sub	2
+	ld	(hl),a
+	ld	e,a
+	ld	d,0
+	ld	hl,(x_buf)
+	add	hl,de
+	ld	(hl),0
+	scf
+	ret
+hxz_hb3:	ld	a,(x_jong)
+	ld	b,a
+	ld	hl,hk_cj
+	ld	e,11
+	call	ex_fr
+	jr	nz,hxz_hb3n
+	ld	a,(hl)
+	ld	(x_jong),a
+	jp	hx_put
+hxz_hb3n:
+	xor	a
+	ld	(x_jong),a
+	ld	a,2
+	ld	(x_st),a
+	jp	hx_put
+hxz_hb2:	ld	a,(x_jung)
+	ld	b,a
+	ld	hl,hk_cv
+	ld	e,7
+	call	ex_fr
+	jr	nz,hxz_hb2n
+	ld	a,(hl)
+	ld	(x_jung),a
+	jp	hx_put
+hxz_hb2n:
+	ld	a,0FFh
+	ld	(x_jung),a
+	ld	a,1
+	ld	(x_st),a
+	jp	hx_put
+hx_app:	ld	hl,(x_lenp)
+	ld	a,(hl)
+	add	a,2
+	ld	b,a
+	ld	a,(x_max)
+	cp	b
+	jr	nc,hxa_ok
+	xor	a
+	ld	(x_st),a
+	scf
+	ret
+hxa_ok:	ld	(hl),b
+	ld	e,b
+	ld	d,0
+	ld	hl,(x_buf)
+	add	hl,de
+	ld	(hl),0
+hx_put:	call	ex_calc
+	ex	de,hl
+	call	hx_euc
+	ld	hl,(x_lenp)
+	ld	a,(hl)
+	sub	2
+	ld	e,a
+	ld	d,0
+	ld	hl,(x_buf)
+	add	hl,de
+	ld	(hl),b
+	inc	hl
+	ld	(hl),c
+	scf
+	ret
+; DE = Hangul syllable -> B, C = its EUC-KR bytes ('?','?' when KS X 1001 has none)
+hx_euc:	ld	hl,-0AC00h
+	add	hl,de
+	ld	(x_tg),hl
+	ld	hl,0
+	ld	(x_lo),hl
+	ld	hl,2349
+	ld	(x_hi),hl
+hxe1:	ld	hl,(x_hi)
+	ld	de,(x_lo)
+	or	a
+	sbc	hl,de
+	jr	c,hxe_q
+	ld	hl,(x_lo)
+	ld	de,(x_hi)
+	add	hl,de
+	srl	h
+	rr	l
+	ld	(x_mid),hl
+	add	hl,hl
+	ld	de,0A000h
+	add	hl,de
+	di
+	ld	c,2
+	call	vrd
+	in	a,(98h)
+	ld	e,a
+	in	a,(98h)
+	ld	d,a
+	ei
+	ld	hl,(x_tg)
+	or	a
+	sbc	hl,de
+	jr	z,hxe9
+	jr	c,hxe2
+	ld	hl,(x_mid)
+	inc	hl
+	ld	(x_lo),hl
+	jr	hxe1
+hxe2:	ld	hl,(x_mid)
+	ld	a,h
+	or	l
+	jr	z,hxe_q
+	dec	hl
+	ld	(x_hi),hl
+	jr	hxe1
+hxe_q:	ld	bc,'?'*256+'?'
+	ret
+hxe9:	ld	hl,(x_mid)
+	ld	de,94
+	ld	b,0
+hxe3:	or	a
+	sbc	hl,de
+	jr	c,hxe4
+	inc	b
+	jr	hxe3
+hxe4:	add	hl,de
+	ld	a,l
+	add	a,0A1h
+	ld	c,a
+	ld	a,b
+	add	a,0B0h
+	ld	b,a
+	ret
+hx_bios:	ld	iy,(0FCC0h)
+	call	001Ch
+	ei
+	ret
+hx_led:	ld	a,15
+	ld	ix,0096h
+	call	hx_bios
+	and	7Fh
+	ld	b,a
+	ld	a,(x_xon)
+	or	a
+	ld	a,b
+	jr	nz,hxl_s
+	or	80h
+hxl_s:	ld	e,a
+	ld	a,15
+	ld	ix,0093h
+	jp	hx_bios
+hx_off:	ld	a,(x_kana)
+	ld	b,a
+	ld	a,(x_xon)
+	or	b
+	ret	z
+	xor	a
+	ld	(x_xon),a
+	ld	(x_kana),a
+	jp	hx_led
 
 ; ---- editor (slot 5) : Shift + cursor keys select text.  The editor variables live at VBUF+VBSZ (= ov_edit.inc EV)
 ES	equ	VBUF+VBSZ

@@ -1286,6 +1286,15 @@ mn_in:	ld	(mn_ip),hl
 	ld	(mn_im),a
 	ld	a,c
 	ld	(mn_ie),a
+	xor	a
+	ld	(x_xon),a
+	ld	(x_st),a
+	ld	hl,(mn_ib)
+	ld	(x_buf),hl
+	ld	hl,mn_il
+	ld	(x_lenp),hl
+	ld	a,(mn_im)
+	ld	(x_max),a
 	ld	hl,(mn_ib)
 	ld	b,0
 mi_c:	ld	a,(hl)
@@ -1327,22 +1336,54 @@ mi_p:	call	puts
 	ld	bc,5
 	ld	a,10
 	call	rcx
+	ld	a,C_CY
+	ld	(tcol),a
+	ld	hl,350
+	ld	(tx),hl
+	ld	hl,74
+	ld	(ty),hl
+	ld	hl,q_me
+	ld	a,(x_xon)
+	or	a
+	jr	z,mi_m
+	ld	hl,q_mh
+mi_m:	call	puts
 mi_k:	call	dkey
 	or	a
 	jr	nz,mi_g
-	ei
+	ld	a,(x_kana)
+	or	a
+	jr	z,mi_w
+	xor	a
+	ld	(x_kana),a
+	call	mi_tg
+	jp	mi_d
+mi_w:	ei
 	halt
 	jr	mi_k
+mi_tg:	ld	a,(x_xon)
+	xor	1
+	ld	(x_xon),a
+	xor	a
+	ld	(x_st),a
+	jp	hx_led
 mi_g:	cp	1Bh
 	jr	nz,mi_1
+	call	hx_off
 	scf
 	ret
 mi_1:	cp	0Dh
-	jr	nz,mi_2
+	jr	nz,mi_t
 	ld	a,(mn_il)
 	or	a
 	jr	z,mi_k
+	call	hx_off
+	or	a
 	ret				; NC
+mi_t:	cp	9
+	jr	nz,mi_2
+	call	mi_tg
+	jp	mi_d
 mi_2:	cp	8
 	jr	z,mi_bs
 	cp	7Fh
@@ -1352,7 +1393,13 @@ mi_2:	cp	8
 	cp	7Fh
 	jr	nc,mi_k
 	ld	c,a
-	ld	a,(mn_ie)
+	ld	a,(x_xon)
+	or	a
+	jr	z,mi_nh
+	ld	a,c
+	call	hx_key
+	jp	c,mi_d
+mi_nh:	ld	a,(mn_ie)
 	or	a
 	jr	z,mi_3
 	ld	a,c
@@ -1372,16 +1419,30 @@ mi_3:	ld	a,(mn_il)
 	ld	hl,mn_il
 	inc	(hl)
 	jp	mi_d
-mi_bs:	ld	a,(mn_il)
+mi_bs:	ld	a,(x_st)
 	or	a
-	jr	z,mi_k
+	jr	z,mi_b0
+	call	hx_cbs
+	jp	mi_d
+mi_b0:	ld	a,(mn_il)
+	or	a
+	jp	z,mi_k
 	dec	a
-	ld	(mn_il),a
 	ld	e,a
 	ld	d,0
 	ld	hl,(mn_ib)
 	add	hl,de
-	ld	(hl),0
+	ld	a,(hl)
+	cp	0A1h
+	jr	c,mi_b1
+	ld	a,e
+	or	a
+	jr	z,mi_b1
+	dec	e
+	dec	hl
+mi_b1:	ld	(hl),0
+	ld	a,e
+	ld	(mn_il),a
 	jp	mi_d
 
 ; ---------------------------------------------------------------- text edits
