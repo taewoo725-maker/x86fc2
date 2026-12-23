@@ -281,12 +281,15 @@ fz2:	ld	a,c
 	call	lf_walk
 	ld	hl,fx_qhead
 	inc	(hl)
+	call	escq
+	jr	c,fz_es
 	ld	e,0FFh
 	ld	c,F_DIRIO
 	call	BDOS
 	cp	1Bh
 	jr	nz,fz_l
-	ret
+	call	esc_fl
+fz_es:	jp	esc_up
 
 ; status on the info line: "<text> <folders done>/<found>"
 fx_stat:

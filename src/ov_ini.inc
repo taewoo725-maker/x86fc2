@@ -94,7 +94,7 @@ sv2:	call	copy_z
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	pop	hl
 	or	a
 	ret	nz
@@ -526,6 +526,7 @@ pk_k:	call	fk_scan
 	jr	pk_k
 pk_g:	cp	1Bh
 	jr	nz,pk5
+	call	esc_up
 	scf
 	ret
 pk5:	cp	1Eh
@@ -717,7 +718,10 @@ nf_k:	call	dkey
 	halt
 	jr	nf_k
 nf_g:	cp	1Bh
-	jp	z,pk_dr
+	jr	nz,nf_g1
+	call	esc_up
+	jp	pk_dr
+nf_g1:
 	cp	0Dh
 	jr	z,nf_ok
 	cp	8
@@ -773,7 +777,7 @@ nf1:	inc	de
 	ld	b,10h
 	ld	de,a_dst
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	jp	pk_ld
 
 ; ---------------------------------------------------------------- F9 / Ctrl+D drive pull-down (entry 4)

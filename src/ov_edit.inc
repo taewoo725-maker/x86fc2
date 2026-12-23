@@ -137,7 +137,9 @@ el_q:	ld	a,(e_or)
 el_f:	ld	a,(e_cr)
 	ld	(e_or),a
 	call	e_foot
-e_key:	ld	e,0FFh
+e_key:	call	esc_flag
+	jr	nz,ek0
+	ld	e,0FFh
 	ld	c,F_DIRIO
 	call	BDOS
 	or	a
@@ -200,6 +202,8 @@ ek1:	cp	1Bh
 	jp	z,a_del
 	cp	06h
 	jp	z,a_find
+	cp	15h
+	jp	z,a_fnx
 	cp	07h
 	jp	z,a_goto
 	cp	1Ah
@@ -529,6 +533,8 @@ ar0:	ld	a,(e_pl)
 	ld	(e_o),a
 	pop	af
 	jp	nz,ar1
+	call	esc_flag
+	jp	nz,el_top
 	call	e_cbpat
 	jp	z,el_top
 ar1:	ld	hl,(e_cp)
@@ -588,6 +594,7 @@ aq_g:	call	up_a
 	jr	z,aq_n
 	cp	1Bh
 	jr	nz,aq_k
+	call	esc_up
 	ld	a,2
 	jr	aq_x
 aq_a:	ld	hl,e_o
@@ -1523,26 +1530,6 @@ ep_5:	ld	hl,(e_nxp)
 	jr	ep_3
 ep_r:	ld	hl,(e_p)
 	ret
-; highlight range of the marked block -> e_blo, e_bhi (none: FFFFh)
-e_brng:	ld	hl,0FFFFh
-	ld	(e_blo),hl
-	ld	(e_bhi),hl
-	ld	a,(e_bf)
-	or	a
-	ret	z
-	ld	hl,(e_bm)
-	ld	de,(e_cp)
-	or	a
-	sbc	hl,de
-	jr	c,eg1
-	ld	(e_blo),de
-	ld	hl,(e_bm)
-	ld	(e_bhi),hl
-	ret
-eg1:	ld	hl,(e_bm)
-	ld	(e_blo),hl
-	ld	(e_bhi),de
-	ret
 ; the marked block (1..24 bytes) -> search text e_pat / e_pl, mark cleared : NZ = taken
 e_bpat:	ld	a,(e_bf)
 	or	a
@@ -1591,6 +1578,15 @@ e_cbpat:
 	ld	(de),a
 	inc	a
 	ret
+; F3 : search again, a marked block is dropped (nothing to repeat: as Ctrl+F)
+a_fnx:	ld	a,(e_pl)
+	or	a
+	jr	z,a_find
+	xor	a
+	ld	(e_bf),a
+	inc	a
+	ld	(e_full),a
+	jr	af_g
 a_find:	call	e_bpat
 	jr	nz,af_g
 	ld	hl,e_tfind
@@ -1768,7 +1764,8 @@ ei_b1:	dec	a
 	jr	nz,ei_b1
 ei_b2:	ld	(e_pl),a
 	jp	ei_d
-ei_no:	xor	a
+ei_no:	call	esc_up
+	xor	a
 	ld	(e_pl),a
 	ld	(e_pat),a
 ei_ok:	xor	a
@@ -1794,7 +1791,8 @@ eps3:	pop	hl
 	jr	eps1
 
 ; ---------------------------------------------------------------- leave / save
-e_esc:	ld	a,(e_dirty)
+e_esc:	call	esc_new
+	ld	a,(e_dirty)
 	or	a
 	jr	z,e_exit
 	ld	hl,e_ask
@@ -1819,7 +1817,7 @@ ea_y:	ld	a,1
 	jp	ed_gsv
 e_exit:
 	call	hk_off
-	call	kilbuf
+	call	fk_show
 	ld	a,(e_saved)
 	or	a
 	jp	z,draw_all_k

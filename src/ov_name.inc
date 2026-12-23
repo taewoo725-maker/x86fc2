@@ -20,7 +20,6 @@ nm_ld	equ	AVN+236
 nm_bad	equ	AVN+237
 nm_be	equ	AVN+238
 nm_es	equ	AVN+239
-nm_bf	equ	AVN+240		; 64 bytes
 nm_k	equ	AVN+304
 nm_j	equ	AVN+305
 nm_x	equ	AVN+306
@@ -36,7 +35,7 @@ k_mkdir:
 	ld	(nm_u),a
 	ld	(nm_u+1),a
 	ld	hl,s_mk
-	jr	nm_st
+	jp	nm_st
 k_ren:	call	cur_entry
 	jp	c,kl0
 	ld	hl,(rent)
@@ -45,38 +44,69 @@ k_ren:	call	cur_entry
 	jp	z,kl0
 	ld	a,1
 	ld	(nm_mode),a
+	ld	hl,nm_u
+	ld	de,nm_u+1
+	ld	bc,211
+	ld	(hl),0
+	ldir
+	ld	hl,(rent)
 	ld	de,13
 	add	hl,de
 	bit	7,(hl)
 	jr	z,kr_s
-	call	cur_panel
-	call	ixe_cur
-	call	lf_vaddr
-	di
-	call	vrd
-	ld	hl,nm_u
-	ld	b,64
-kr_v:	in	a,(98h)
-	ld	(hl),a
+; long name: the pieces were read by slot 0 (k_ren0), nearest (= first part) first
+	ld	a,(lfn_n)
+	or	a
+	jr	nz,kr_v
+	ld	hl,s_toolong		; more than 8 pieces: the name cannot be shown in full, so it is not changed
+	jp	msg_end
+kr_v:	ld	ix,lfr
+	ld	de,nm_u
+	ld	c,a			; C = pieces
+kr_p:	ld	hl,nm_off
+	ld	b,13
+kr_c:	push	hl
+	ld	a,(hl)
+	ld	(kr_i+2),a
+	inc	a
+	ld	(kr_h+2),a
+kr_i:	ld	l,(ix+0)
+kr_h:	ld	h,(ix+0)
+	ld	a,h
+	and	l
+	inc	a
+	jr	z,kr_d			; FFFF = padding after the end
+	ld	a,h
+	or	l
+	jr	z,kr_d
+	ex	de,hl
+	ld	(hl),e
 	inc	hl
-	djnz	kr_v
-	ei
+	ld	(hl),d
+	inc	hl
+	ex	de,hl
+	pop	hl
+	inc	hl
+	djnz	kr_c
+	push	de
+	ld	de,32
+	add	ix,de
+	pop	de
+	dec	c
+	jr	nz,kr_p
+	jr	kr_n
+kr_d:	pop	hl
 	jr	kr_n
 kr_s:	ld	hl,(rent)
 	ld	de,nm_u
-kr_c:	ld	a,(hl)
+kr_a:	ld	a,(hl)
 	ld	(de),a
 	inc	hl
 	inc	de
-	xor	a
-	ld	(de),a
 	inc	de
 	ld	a,(hl)
 	or	a
-	jr	nz,kr_c
-	ld	(de),a
-	inc	de
-	ld	(de),a
+	jr	nz,kr_a
 kr_n:	ld	hl,nm_u
 	ld	b,0
 kr_l:	ld	a,(hl)
@@ -90,9 +120,10 @@ kr_l:	ld	a,(hl)
 	jr	c,kr_l
 kr_e:	ld	a,b
 	ld	(nm_len),a
-	xor	a
-	ld	(nm_u+62),a
-	ld	(nm_u+63),a
+	ld	hl,nm_u
+	ld	de,nm_org
+	ld	bc,212
+	ldir
 	ld	hl,s_rn
 nm_st:	ld	(nm_ttl),hl
 	ld	hl,0
@@ -342,7 +373,9 @@ nd_v:	in	a,(98h)
 	djnz	nd_v
 	ei
 	jr	nd_c
-nd_s:	ld	hl,(nm_p)
+nd_s:	ld	hl,0
+	ld	(nm_bf+60),hl
+	ld	hl,(nm_p)
 	ld	de,nm_bf
 nd_w:	ld	a,(hl)
 	ld	(de),a
@@ -359,16 +392,24 @@ nd_w:	ld	a,(hl)
 	ld	(de),a
 nd_c:	xor	a
 	ld	(nm_cs),a
+	ld	de,nm_bf
 	ld	a,(nm_mode)
 	or	a
-	jr	z,nd_cmp
+	jr	z,nd_o
 	ld	hl,(nm_p)
-	ld	de,(rent)
+	ld	bc,(rent)
 	or	a
-	sbc	hl,de
-	jr	nz,nd_cmp
+	sbc	hl,bc
+	jr	nz,nd_o
 	ld	a,1
 	ld	(nm_cs),a
+	ld	de,nm_org
+	jr	nd_cmp
+nd_o:	ld	hl,(nm_bf+60)		; 31st char present: not decided here
+	ld	a,h
+	or	l
+	jr	nz,nd_next
+	ld	de,nm_bf
 nd_cmp:	call	nm_eq
 	jr	nz,nd_next
 	ld	a,(nm_cs)
@@ -393,8 +434,7 @@ nd_none:
 	xor	a
 	ret
 ; nm_u == nm_bf ? (case-insensitive unless nm_cs) : Z = equal
-nm_eq:	ld	hl,nm_u
-	ld	de,nm_bf
+nm_eq:	ld	hl,nm_u		; DE = the other name
 ne_l:	ld	c,(hl)
 	inc	hl
 	ld	b,(hl)

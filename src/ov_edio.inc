@@ -191,6 +191,11 @@ ke_c:	call	e_conv
 	ld	(e_pl),a
 	ld	(e_pat),a
 	ld	(e_or),a
+	ld	(EV+212),a		; e_bf : no block
+	ld	(EV+213),a		; e_nup
+	ld	(EV+215),a		; e_hin : the Hangul automaton writes into the text, not the search line
+	ld	(EV+216),a		; hk_xon : English
+	ld	(EV+217),a		; hk_st
 	ld	hl,0
 	ld	(e_msg),hl
 	jp	ed_gmain
@@ -209,7 +214,7 @@ e_save:	ld	de,e_path
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	nz,es_fail
 	ld	a,b

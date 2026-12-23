@@ -37,6 +37,11 @@ wv_cl	equ	WV+144
 wv_w	equ	WV+145
 wv_pat	equ	WV+52		; 26 bytes
 wv_str	equ	WV+81		; 60 bytes
+wv_sl	equ	WV+146		; length of the search bytes wv_sb
+wv_dir	equ	WV+147		; 0 = first search (from the first row), 1 = next, 2 = previous
+wv_q	equ	WV+148		; 2: previous : number of start positions
+wv_hit	equ	WV+150		; 2: previous : the last match in the chunk
+wv_sb	equ	WV+152		; 40: the text in the encoding of the file, ASCII upper case
 
 ; ---------------------------------------------------------------- F2
 k_view:	call	cur_entry
@@ -57,6 +62,10 @@ k_view:	call	cur_entry
 	jp	msg_end
 vo_ok:	ld	a,b
 	ld	(wv_h),a
+	call	fk_hide
+	xor	a
+	ld	(wv_pl),a
+	ld	(wv_pat),a
 	ld	hl,0
 	ld	de,0
 	ld	a,(wv_h)
@@ -108,37 +117,51 @@ vk_l:	call	dkey
 	ei
 	halt
 	jr	vk_l
-vk_k:	cp	1Bh
+vk_k:	call	up_a			; letter keys in either case
+	cp	1Bh
 	jp	z,vk_x
-	cp	'q'
+	cp	'Q'
 	jp	z,vk_x
 	cp	1Fh
-	jr	z,vk_dn
+	jp	z,vk_dn
 	cp	1Eh
-	jr	z,vk_up
+	jp	z,vk_up
 	cp	1Ch
-	jr	z,vk_pd
+	jp	z,vk_pd
 	cp	20h
-	jr	z,vk_pd
+	jp	z,vk_pd
 	cp	0Dh
-	jr	z,vk_pd
+	jp	z,vk_pd
 	cp	1Dh
-	jr	z,vk_pu
+	jp	z,vk_pu
 	cp	0Bh
-	jr	z,vk_hm
-	cp	'e'
-	jr	z,vk_en
-	cp	'u'
-	jr	z,vk_u
+	jp	z,vk_hm
+	cp	'E'
+	jp	z,vk_en
+	cp	'U'
+	jp	z,vk_u
 	cp	'/'
 	jr	z,vk_f
-	cp	'n'
+	cp	06h			; Ctrl+F
+	jr	z,vk_f
+	cp	15h			; F3
+	ld	b,1
+	jr	z,vk_s
+	cp	'N'
+	jr	z,vk_s
+	inc	b
+	cp	'P'
 	jr	nz,vk_l
-	call	vw_next
-	jp	vk_dr
+vk_s:	ld	a,(wv_pl)
+	or	a
+	jr	z,vk_f
+	ld	a,b
+	jr	vk_go
 vk_f:	call	vw_inp
 	jp	z,vk_dr
-	call	vw_next
+	xor	a
+vk_go:	ld	(wv_dir),a
+	call	vw_find
 	jp	vk_dr
 vk_dn:	ld	de,(wv_l1)
 	call	vw_adv
@@ -178,7 +201,7 @@ vk_x:	ld	a,(wv_h)
 	ld	b,a
 	ld	c,F_CLOSE
 	call	BDOS
-	call	kilbuf
+	call	fk_show
 	jp	draw_all_k
 
 ; ---------------------------------------------------------------- file access
@@ -782,14 +805,19 @@ vk_kk:	ld	a,'K'
 	ret
 
 ; ---------------------------------------------------------------- find
-; start after the first row, search wv_pat; found -> wv_top = row of the hit, else wv_msg = 1
-vw_next:
-	ld	a,(wv_pl)
-	or	a
-	ret	z
+; wv_dir 0: from the first row on, 1: from the second row on, 2: the last match before the first row.
+; found -> wv_top = row of the hit, else wv_msg = 1
+vw_find:
+	call	vw_conv
+	ld	a,(wv_dir)
+	cp	2
+	jp	z,vq_back
 	ld	hl,(wv_top)
+	ld	de,0
+	or	a
+	jr	z,vq_0
 	ld	de,(wv_l1)
-	add	hl,de
+vq_0:	add	hl,de
 	ld	(wv_st),hl
 	ld	hl,(wv_top+2)
 	jr	nc,vq_a
@@ -807,42 +835,14 @@ vq_l:	ld	hl,(wv_size+2)
 	sbc	hl,de
 	jr	z,vq_nf
 	jr	c,vq_nf
-vq_rd:	ld	hl,4000
-	ld	(wv_cnt),hl
-	ld	hl,(wv_st)
-	ld	de,(wv_st+2)
-	call	vw_rd
-	ld	hl,(wv_len)
-	ld	a,(wv_pl)
-	ld	e,a
-	ld	d,0
-	or	a
-	sbc	hl,de
+vq_rd:	call	vq_read
 	jr	c,vq_nf
-	inc	hl
 	ld	(wv_nn),hl
 	ld	b,h
 	ld	c,l
 	ld	hl,VBUF
-vq_p:	push	bc
-	push	hl
-	ld	a,(wv_pl)
-	ld	b,a
-	ld	de,wv_pat
-vq_c:	ld	a,(hl)
-	call	up_a
-	ld	c,a
-	ld	a,(de)
-	cp	c
-	jr	nz,vq_x
-	inc	hl
-	inc	de
-	djnz	vq_c
-	pop	hl
-	pop	bc
-	jr	vq_hit
-vq_x:	pop	hl
-	pop	bc
+vq_p:	call	vq_cmp
+	jr	z,vq_hit
 	inc	hl
 	dec	bc
 	ld	a,b
@@ -865,24 +865,212 @@ vq_b:	ld	(wv_st+2),hl
 vq_nf:	ld	a,1
 	ld	(wv_msg),a
 	ret
+; wv_top = 1 + the hit (for a wide first character its last byte), then the row holding that byte
 vq_hit:	ld	de,VBUF
 	or	a
 	sbc	hl,de
 	ex	de,hl
 	ld	hl,(wv_st)
 	add	hl,de
-	inc	hl
+	ld	bc,0
+	jr	nc,vq_h1
+	inc	bc
+vq_h1:	ld	a,(wv_sb)
+	cp	80h
+	ld	de,1
+	jr	c,vq_h2
+	inc	de
+	ld	a,(wv_enc)
+	or	a
+	jr	z,vq_h2
+	inc	de
+vq_h2:	add	hl,de
 	ld	(wv_top),hl
 	ld	hl,(wv_st+2)
-	jr	nc,vq_c3
-	inc	hl
-vq_c3:	ld	(wv_top+2),hl
+	adc	hl,bc
+	ld	(wv_top+2),hl
 	jp	vw_up
 
-; read a search text in the footer line: Z = nothing entered
+; backwards: chunks ending at Q (= first row, then the start of the chunk before), match starts below Q
+vq_back:
+	ld	hl,(wv_top)
+	ld	(wv_st),hl
+	ld	hl,(wv_top+2)
+	ld	(wv_st+2),hl
+vb_l:	ld	hl,(wv_st)
+	ld	de,(wv_st+2)
+	ld	a,h
+	or	l
+	or	d
+	or	e
+	jp	z,vq_nf
+	ld	a,(wv_sl)		; S = Q - (4000 - (len - 1)), not below 0
+	dec	a
+	ld	e,a
+	ld	d,0
+	ld	hl,4000
+	or	a
+	sbc	hl,de
+	ld	b,h
+	ld	c,l
+	ld	hl,(wv_st)
+	sbc	hl,bc
+	ld	de,(wv_st+2)
+	jr	nc,vb_s
+	ld	a,d
+	or	e
+	jr	nz,vb_d
+	ld	bc,(wv_st)		; less than a chunk before Q
+	ld	hl,0
+	jr	vb_s
+vb_d:	dec	de
+vb_s:	ld	(wv_q),bc		; Q - S
+	ld	(wv_st),hl
+	ld	(wv_st+2),de
+	call	vq_read
+	jp	c,vq_nf
+	ld	de,(wv_q)		; start positions = min(n - len + 1, Q - S)
+	sbc	hl,de
+	jr	nc,vb_m
+	add	hl,de
+	ex	de,hl
+vb_m:	ld	b,d
+	ld	c,e
+	ld	hl,0
+	ld	(wv_hit),hl
+	ld	hl,VBUF
+vb_p:	call	vq_cmp
+	jr	nz,vb_x
+	ld	(wv_hit),hl
+vb_x:	inc	hl
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,vb_p
+	ld	hl,(wv_hit)
+	ld	a,h
+	or	l
+	jp	nz,vq_hit
+	jr	vb_l
+
+; read 4000 bytes at wv_st -> HL = number of start positions, carry = the text does not fit
+vq_read:
+	ld	hl,4000
+	ld	(wv_cnt),hl
+	ld	hl,(wv_st)
+	ld	de,(wv_st+2)
+	call	vw_rd
+	ld	hl,(wv_len)
+	ld	a,(wv_sl)
+	ld	e,a
+	ld	d,0
+	or	a
+	sbc	hl,de
+	ret	c
+	inc	hl
+	or	a
+	ret
+; HL = position : Z = the text is here (HL, BC kept)
+vq_cmp:	push	bc
+	push	hl
+	ld	a,(wv_sl)
+	ld	b,a
+	ld	de,wv_sb
+vq_c:	ld	a,(hl)
+	call	up_a
+	ld	c,a
+	ld	a,(de)
+	cp	c
+	jr	nz,vq_x
+	inc	hl
+	inc	de
+	djnz	vq_c
+vq_x:	pop	hl
+	pop	bc
+	ret
+
+; wv_pat (ASCII / EUC-KR) -> wv_sb / wv_sl in the encoding shown now, ASCII upper case
+vw_conv:
+	ld	hl,wv_pat
+	ld	de,wv_sb
+vc_l:	ld	a,(hl)
+	or	a
+	jr	z,vc_e
+	cp	80h
+	jr	nc,vc_h
+	call	up_a
+	jr	vc_1
+vc_h:	ld	a,(wv_enc)
+	or	a
+	jr	nz,vc_u
+	ld	a,(hl)
+	ld	(de),a
+	inc	hl
+	inc	de
+	ld	a,(hl)
+vc_1:	ld	(de),a
+	inc	hl
+	inc	de
+	jr	vc_l
+vc_u:	push	de
+	call	getch			; A = 2 : DE = syllable - AC00h
+	pop	bc
+	push	hl
+	cp	2
+	jr	nz,vc_q
+	ld	hl,0AC00h
+	add	hl,de
+	ld	a,h			; UTF-8 : E0+(U>>12), 80+((U>>6)&3F), 80+(U&3F)
+	rrca
+	rrca
+	rrca
+	rrca
+	and	0Fh
+	or	0E0h
+	ld	(bc),a
+	inc	bc
+	ld	a,l
+	rlca
+	rlca
+	and	3
+	ld	e,a
+	ld	a,h
+	and	0Fh
+	add	a,a
+	add	a,a
+	or	e
+	or	80h
+	ld	(bc),a
+	inc	bc
+	ld	a,l
+	and	3Fh
+	or	80h
+	jr	vc_p
+vc_q:	ld	a,'?'
+vc_p:	ld	(bc),a
+	inc	bc
+	pop	hl
+	ld	e,c
+	ld	d,b
+	jr	vc_l
+vc_e:	ld	hl,-wv_sb
+	add	hl,de
+	ld	a,l
+	ld	(wv_sl),a
+	ret
+
+; read a search text in the footer line (Tab or the Han/Eng key: Hangul, two-set): Z = nothing entered
 vw_inp:	xor	a
 	ld	(wv_pl),a
 	ld	(wv_pat),a
+	ld	(x_xon),a
+	ld	(x_st),a
+	ld	hl,wv_pat
+	ld	(x_buf),hl
+	ld	hl,wv_pl
+	ld	(x_lenp),hl
+	ld	a,24
+	ld	(x_max),a
 vi_d:	ld	a,C_BG
 	ld	(fcol),a
 	ld	hl,0
@@ -902,13 +1090,36 @@ vi_d:	ld	a,C_BG
 	ld	(tcol),a
 	ld	hl,wv_pat
 	call	puts
+	ld	hl,460
+	ld	(tx),hl
+	ld	a,C_AC
+	ld	(tcol),a
+	ld	hl,e_me
+	ld	a,(x_xon)
+	or	a
+	jr	z,vi_m
+	ld	hl,e_mh
+vi_m:	call	puts
 vi_k:	call	dkey
 	or	a
 	jr	nz,vi_g
+	ld	a,(x_kana)
+	or	a
+	jr	nz,vi_tg
 	ei
 	halt
 	jr	vi_k
-vi_g:	cp	0Dh
+vi_tg:	xor	a
+	ld	(x_kana),a
+	ld	(x_st),a
+	ld	a,(x_xon)
+	xor	1
+	ld	(x_xon),a
+	call	hx_led
+	jr	vi_d
+vi_g:	cp	9
+	jr	z,vi_tg
+	cp	0Dh
 	jr	z,vi_ok
 	cp	1Bh
 	jr	z,vi_no
@@ -918,37 +1129,54 @@ vi_g:	cp	0Dh
 	jr	c,vi_k
 	cp	7Fh
 	jr	nc,vi_k
-	ld	b,a
-	ld	a,(wv_pl)
+	ld	c,a
+	ld	a,(x_xon)
+	or	a
+	jr	z,vi_as
+	ld	a,c
+	push	bc
+	call	hx_key
+	pop	bc
+	jp	c,vi_d
+vi_as:	ld	a,(wv_pl)
 	cp	24
 	jr	nc,vi_k
 	ld	e,a
 	ld	d,0
 	ld	hl,wv_pat
 	add	hl,de
-	ld	a,b
-	call	up_a
-	ld	(hl),a
+	ld	(hl),c
 	inc	hl
 	ld	(hl),0
-	ld	a,e
 	inc	a
 	ld	(wv_pl),a
 	jp	vi_d
-vi_bs:	ld	a,(wv_pl)
+vi_bs:	ld	a,(x_st)
+	or	a
+	jr	z,vi_b1
+	call	hx_cbs
+	jp	vi_d
+vi_b1:	ld	a,(wv_pl)
 	or	a
 	jp	z,vi_k
 	dec	a
-	ld	(wv_pl),a
 	ld	e,a
 	ld	d,0
 	ld	hl,wv_pat
 	add	hl,de
-	ld	(hl),0
-	jp	vi_d
-vi_no:	xor	a
+	bit	7,(hl)			; a Hangul syllable is two bytes
+	jr	z,vi_b2
+	dec	a
+	dec	hl
+vi_b2:	ld	(hl),0
 	ld	(wv_pl),a
-vi_ok:	ld	a,(wv_pl)
+	jp	vi_d
+vi_no:	call	esc_up
+	xor	a
+	ld	(wv_pl),a
+	ld	(wv_pat),a
+vi_ok:	call	hx_off
+	ld	a,(wv_pl)
 	or	a
 	ret
 

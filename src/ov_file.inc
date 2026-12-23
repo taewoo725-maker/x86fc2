@@ -211,11 +211,13 @@ stre1:	ld	a,(hl)
 	jr	stre1
 
 ; ESC pressed -> abort
-fo_esc:	ld	a,7
+fo_esc:	call	escq
+	jr	c,foe1
+	ld	a,7
 	call	snsmat
 	bit	2,a
 	ret	nz
-	ld	a,1
+foe1:	ld	a,1
 	ld	(fabt),a
 	ld	hl,s_abort
 	ld	(msgp),hl
@@ -404,10 +406,10 @@ del_file:
 	ld	a,1
 	ld	l,0
 	ld	c,F_ATTR
-	call	BDOS
+	call	dosx
 	ld	de,spath
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	z,lc_kd
 	jp	fo_err
@@ -427,13 +429,19 @@ cp_file:
 	jp	nz,fo_err
 	ld	a,b
 	ld	(hs),a
+	ld	hl,hs
+	ld	(hold_h),hl
+	ld	hl,spath
+	ld	(hold_p),hl
 	ld	de,dpath
 	xor	a
 	ld	b,a
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	z,cpf_1
+	ld	hl,0
+	ld	(hold_p),hl
 	push	af
 	ld	a,(hs)
 	ld	b,a
@@ -509,7 +517,7 @@ cpf_ok:	; date / time (handle), attributes (path)
 	ld	b,a
 	ld	a,1
 	ld	c,F_HFTIME
-	call	BDOS
+	call	dosx
 	call	cp_close
 	ld	a,(fattr)
 	and	27h
@@ -517,21 +525,23 @@ cpf_ok:	; date / time (handle), attributes (path)
 	ld	a,1
 	ld	de,dpath
 	ld	c,F_ATTR
-	call	BDOS
+	call	dosx
 	jp	lc_fin
 cpf_er:	push	af
 	call	cp_close
 	ld	de,dpath
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 	pop	af
 	jp	fo_err
 cpf_ab:	call	cp_close
 	ld	de,dpath
 	ld	c,F_DELETE
-	jp	BDOS
+	jp	dosx
 
 cp_close:
+	ld	hl,0
+	ld	(hold_p),hl
 	ld	a,(hs)
 	ld	b,a
 	ld	c,F_CLOSE
@@ -563,14 +573,14 @@ fm_f:	call	lc_src
 	jr	z,fm_g
 	ld	de,dpath
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	nz,fo_err
 fm_g:	ld	ix,(fdp)
 	call	ixl_path
 	ld	de,spath
 	ld	c,F_MOVE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	nz,fo_err
 	call	lc_kd
@@ -653,7 +663,7 @@ mkd_n:	ld	a,1
 	ld	b,10h
 	ld	de,dpath
 	ld	c,F_CREATE
-	jp	BDOS
+	jp	dosx
 
 ; recursive copy: spath -> dpath
 tr_copy:
@@ -809,7 +819,7 @@ td_done:
 	call	lc_src
 	ld	de,spath
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	z,td_k
 	call	fo_err
@@ -878,12 +888,36 @@ cp_bg:	ld	a,C_HD
 	jp	rcx
 
 
+; F6: the whole long name of the cursor entry -> lfr / lfn_n, then the dialog
+k_ren0:	call	cur_entry
+	jp	c,kl0
+	xor	a
+	ld	(lfn_n),a
+	ld	hl,(rent)
+	ld	a,(hl)
+	cp	'.'
+	jp	z,kl0
+	ld	de,13
+	add	hl,de
+	bit	7,(hl)
+	jp	z,nm_f6
+	call	cur_panel
+	ld	hl,(rent)
+	ld	de,spath
+	call	mkpath
+	call	lc_src
+	jp	nm_f6
+
 	include	"namedef.inc"
 ; the name dialog (slot 9) is done: nm_ok, nm_u (the name), nm_al / nm_n11 (the 8.3 name or the alias base), nm_lfn / nm_pc (long-name pieces)
 nm_fin:	ld	a,(nm_ok)
 	or	a
 	jp	z,mk_end
-	call	cur_panel
+	call	nf_dup
+	jr	nz,nf_go
+	ld	hl,s_exist
+	jp	nf_err
+nf_go:	call	cur_panel
 	ld	hl,nm_al
 	ld	de,dpath
 	call	mkpath
@@ -906,7 +940,7 @@ nf_h:	ld	a,(nm_mode)
 	xor	a
 	ld	b,10h
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	z,nf_lf
 	ld	hl,s_fail
@@ -938,7 +972,7 @@ nf_c:	ld	a,(de)
 nf_do:	call	nf_last
 	ld	de,dstbuf
 	ld	c,F_RENAME
-	call	BDOS
+	call	dosx
 	or	a
 	jr	z,nf_k
 	ld	hl,s_rfail
@@ -976,6 +1010,86 @@ mk_end:	call	draw_all
 	jp	kl0
 nf_err:	ld	(nm_msg),hl
 	jp	nm_f9
+; another entry whose shown name is 31 chars (maybe cut) and starts like the typed one: compare the whole long names.
+; Z = the typed name is taken
+nf_dup:	ld	hl,0
+	ld	(fidx),hl
+nu_l:	call	cur_panel
+	ld	hl,(fidx)
+	ld	e,(ix+PS_COUNT)
+	ld	d,(ix+PS_COUNT+1)
+	or	a
+	sbc	hl,de
+	jp	nc,nu_no
+	ld	de,(fidx)
+	call	ent_ptr
+	ld	(fent),hl
+	ld	a,(nm_mode)
+	or	a
+	jp	z,nu_o
+	ld	de,(rent)
+	sbc	hl,de
+	jp	z,nu_nx			; itself
+	ld	hl,(fent)
+nu_o:	ld	de,13
+	add	hl,de
+	bit	7,(hl)
+	jp	z,nu_nx
+	ld	de,(fidx)
+	call	lf_vaddr
+	di
+	call	vrd
+	ld	hl,nm_u
+	ld	b,31
+nu_p:	in	a,(98h)
+	ld	e,a
+	in	a,(98h)
+	ld	d,a
+	or	e
+	jp	z,nu_e			; shorter than 31: slot 8 has compared it
+	ld	a,d
+	or	a
+	ld	a,e
+	call	z,up_a
+	ld	e,a
+	inc	hl
+	ld	a,(hl)
+	cp	d
+	jp	nz,nu_e
+	dec	hl
+	ld	a,d
+	or	a
+	ld	a,(hl)
+	call	z,up_a
+	inc	hl
+	inc	hl
+	cp	e
+	jp	nz,nu_e
+	djnz	nu_p
+	ei
+	call	cur_panel
+	ld	hl,(fent)
+	ld	de,spath
+	call	mkpath
+	call	lc_src
+	ld	a,(lfn_n)
+	ld	hl,nm_lfn
+	cp	(hl)
+	jp	nz,nu_nx
+	ld	hl,nm_pc
+	ld	de,lfr2
+	ld	bc,256
+	ldir
+	call	cmp_names
+	ret	z
+	jp	nu_nx
+nu_e:	ei
+nu_nx:	ld	hl,(fidx)
+	inc	hl
+	ld	(fidx),hl
+	jp	nu_l
+nu_no:	or	1
+	ret
 nf_last:
 	ld	hl,dpath
 	ld	d,h
@@ -1001,6 +1115,7 @@ F_FLUSH	equ	5Fh
 
 lf_flush:
 	ld	b,0FFh
+	ld	d,0FFh		; flush and invalidate: DOS must not keep (and write back) a stale copy of a sector we write raw
 	ld	c,F_FLUSH
 	jp	BDOS
 
@@ -1366,7 +1481,24 @@ lk_9:	jp	lf_flush
 
 ; HL = folder, DE = 11-byte name of an existing entry : write the (lfn_n) pieces of lfr in front of it
 lf_inst:
-	call	lf_find
+	push	hl
+	push	de
+	call	li_try		; CY = no run of free slots anywhere in this folder
+	pop	de
+	pop	hl
+	ret	nc
+	push	hl
+	push	de
+	call	lf_grow		; let DOS make the folder one cluster longer, then try once more
+	pop	de
+	pop	hl
+	call	li_try
+	ret	nc
+li_no:	ld	hl,s_nolfn
+	ld	(msgp),hl
+	or	a
+	ret
+li_try:	call	lf_find
 	jr	nz,li_no
 	ld	a,(lfn_n)
 	inc	a
@@ -1383,7 +1515,8 @@ lf_inst:
 	call	lf_walk
 	ld	a,(in_placed)
 	or	a
-	jr	z,li_no
+	scf
+	ret	z
 	ld	hl,(in_ps)
 	ld	de,(lc_fs)
 	or	a
@@ -1394,21 +1527,92 @@ lf_inst:
 	or	a
 	sbc	hl,de
 	jr	z,li_ok
-li_er:	ld	hl,(lc_fs)
+li_er:	call	lc_del		; could not be placed where the entry is now: drop the duplicate
+li_ok:	call	lf_flush
+	or	a
+	ret
+
+; mark the entry lf_find found (lc_fs, lc_k) deleted
+lc_del:	ld	hl,(lc_fs)
 	ld	(lf_s),hl
 	ld	hl,(lc_fsh)
 	ld	(lf_sh),hl
 	ld	hl,(lf_s)
 	call	rd_sec
-	jr	nz,li_ok
+	ret	nz
 	ld	a,(lc_k)
 	call	slot_ptr
 	ld	(hl),0E5h
-	call	wr_sec
-li_ok:	jp	lf_flush
-li_no:	ld	hl,s_nolfn
-	ld	(msgp),hl
-	ret
+	jp	wr_sec
+
+; HL = folder : create up to 20 empty files and remove them again. They fill the free slots and then force DOS to add a
+; cluster to the folder, which leaves a run of free slots. (The root folder cannot grow: then nothing changes.)
+lf_grow:
+	ld	(gw_dir),hl
+	ld	a,'A'
+	ld	(gw_n11+6),a
+	ld	de,specbuf
+gw_c:	ld	a,(hl)
+	ld	(de),a
+	or	a
+	jr	z,gw_e
+	inc	hl
+	inc	de
+	jr	gw_c
+gw_e:	dec	de
+	ld	a,(de)
+	inc	de
+	cp	'\'
+	jr	z,gw_n
+	ld	a,'\'
+	ld	(de),a
+	inc	de
+gw_n:	ld	hl,gw_nm
+	ld	bc,12
+	ldir
+	ld	hl,-6
+	add	hl,de
+	ld	(gw_p),hl		; the letter that makes each name different
+	call	lf_flush
+	ld	b,0			; files made
+gw_mk:	push	bc
+	ld	de,specbuf
+	xor	a
+	ld	b,80h			; create new: never touch a file that is already there
+	ld	c,F_CREATE
+	call	BDOS
+	or	a
+	jr	nz,gw_st
+	ld	c,F_CLOSE		; B = the handle
+	call	BDOS
+	pop	bc
+	inc	b
+	ld	hl,(gw_p)
+	inc	(hl)
+	ld	a,b
+	cp	20
+	jr	c,gw_mk
+	jr	gw_rm
+gw_st:	pop	bc
+; remove them by marking the entries deleted (they are empty, there is no cluster to free). F_DELETE is not used: it
+; refuses some entries with "File is already in use" while the font file is open
+gw_rm:	ld	a,b
+	or	a
+	jp	z,lf_flush
+	push	bc
+	ld	hl,(gw_dir)
+	ld	de,gw_n11
+	call	lf_find
+	call	z,lc_del
+	ld	hl,gw_n11+6
+	inc	(hl)
+	pop	bc
+	dec	b
+	jr	gw_rm
+gw_nm:	db	'X2TMP$A.$$$',0
+gw_n11:	db	'X2TMP$A $$$'
+gw_p:	dw	0
+gw_dir:	dw	0
 
 ; HL = slot, C = slot number : A = 1 if free (deleted, unused, or the entry being relocated)
 slot_free:
@@ -1467,7 +1671,22 @@ hr_nx:	ld	de,32
 	add	hl,de
 	inc	c
 	djnz	hr_l
-	ret
+; no room in this sector, the walk goes on.  DOS stops reading a folder at the first 00 entry, so the unused slots left
+; behind must become "deleted" (E5), or an entry placed further on (the file itself) disappears
+	ld	hl,SECBUF
+	ld	b,16
+	ld	c,0
+hr_z:	ld	a,(hl)
+	or	a
+	jr	nz,hr_zn
+	ld	(hl),0E5h
+	inc	c
+hr_zn:	add	hl,de
+	djnz	hr_z
+	ld	a,c
+	or	a
+	ret	z
+	jp	wr_sec
 hr_place:
 	ld	hl,(lf_s)
 	ld	(in_ps),hl

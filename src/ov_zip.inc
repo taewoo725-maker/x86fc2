@@ -1,9 +1,9 @@
 
 ; ================================================================ slot 11: ZIP deflate decoder (dz_run)
 ; Input: a_off (32 bit file position of the packed data), a_csz (packed size), output handle a_oh.
-; The 8 KB output ring is also the window, so a distance beyond 8192 stops with "not supported" (a_res = 5).
+; The 32 KB VRAM ring at 38000h is the window; output is staged in 2 KB at W before it is written.
 ; Huffman tables are built and decoded the canonical way (count + symbol arrays), one bit at a time: small, not fast.
-; The CRC is not checked.
+; The CRC is updated in dz_flush (crcu) and compared by ar_cchk.
 	include	"arcdef.inc"
 W	equ	AWRK
 IB	equ	W+8192
@@ -228,11 +228,10 @@ dz_fill8:
 ; ---- stored block
 dz_sto:	xor	a
 	ld	(dz_bc),a
+	call	dz_byte			; dz_byte uses HL: store LEN byte by byte
+	ld	(dz_len),a
 	call	dz_byte
-	ld	l,a
-	call	dz_byte
-	ld	h,a
-	ld	(dz_len),hl
+	ld	(dz_len+1),a
 	call	dz_byte
 	call	dz_byte
 ds1:	ld	hl,(dz_len)

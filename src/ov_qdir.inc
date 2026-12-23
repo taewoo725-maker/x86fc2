@@ -1381,6 +1381,7 @@ mi_tg:	ld	a,(x_xon)
 	jp	hx_led
 mi_g:	cp	1Bh
 	jr	nz,mi_1
+	call	esc_up
 	call	hx_off
 	scf
 	ret
@@ -1551,7 +1552,7 @@ mn_save:
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	nz,mn_load
 	ld	a,b

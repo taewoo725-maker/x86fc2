@@ -78,7 +78,6 @@ PS_SZ	equ	13
 start:	call	get_args
 	ld	a,(0FCAFh)
 	ld	(oldmode),a
-	call	dos_grab
 	call	get_self
 	call	v_detect
 	jr	z,st_ok
@@ -126,6 +125,9 @@ st_na:	call	set_mode
 	call	scr_init
 	call	panels_read
 	call	draw_all
+	ld	a,(rs_ret)
+	or	a
+	call	nz,kb_flush	; an Enter etc. typed while loading must not act
 	call	key_loop
 	call	ini_save
 	call	scr_exit
@@ -244,6 +246,112 @@ vr:	out	(99h),a
 	out	(99h),a
 	ret
 
+; ---------------------------------------------------------------- DOS calls on a file or folder that may be "in use"
+; Nextor's in-use test looks only at the entry number inside the directory sector (0..15), so a call that changes entry N
+; of any folder of a drive fails with .FOPEN while a file is open whose own entry number is also N (the font, the file
+; being copied or unpacked). Only then: close our files, make the call again, open them again. A call whose target
+; really is one of those files keeps the error.
+dosx:	ld	(dx_a),a
+	ld	(dx_bc),bc
+	ld	(dx_de),de
+	ld	(dx_hl),hl
+	ld	(dx_ix),ix
+	call	BDOS
+	cp	0CAh
+	ret	nz
+	ld	a,(dx_bc)
+	cp	F_HFTIME		; a handle call: there is no path to look at
+	jr	z,dx_go
+	ld	de,(dx_de)
+	ld	ix,dx_fib1
+	call	dx_find
+	jr	nz,dx_go
+	ld	de,fnpath
+	call	dx_same
+	jr	z,dx_no
+	ld	de,(hold_p)
+	ld	a,d
+	or	e
+	jr	z,dx_go
+	call	dx_same
+	jr	z,dx_no
+dx_go:	ld	a,(fhd)
+	ld	b,a
+	ld	c,F_CLOSE
+	call	BDOS
+	ld	hl,(hold_p)
+	ld	a,h
+	or	l
+	jr	z,dx_1
+	ld	hl,(hold_h)
+	ld	b,(hl)
+	ld	c,F_CLOSE
+	call	BDOS
+dx_1:	ld	a,(dx_a)
+	ld	bc,(dx_bc)
+	ld	de,(dx_de)
+	ld	hl,(dx_hl)
+	ld	ix,(dx_ix)
+	call	BDOS
+	push	af
+	push	bc
+	push	de
+	push	hl
+	ld	de,fnpath
+	call	dx_open
+	ld	(fhd),a
+	ld	de,(hold_p)
+	ld	a,d
+	or	e
+	jr	z,dx_2
+	call	dx_open
+	ld	hl,(hold_h)
+	ld	(hl),a
+dx_2:	pop	hl
+	pop	de
+	pop	bc
+	pop	af
+	ret
+dx_no:	ld	a,0CAh
+	or	a
+	ret
+; DE = path : open for reading -> A = handle, 0FFh = failed
+dx_open:
+	ld	a,1
+	ld	c,F_OPEN
+	call	BDOS
+	or	a
+	ld	a,b
+	ret	z
+	ld	a,0FFh
+	ret
+; DE = path, IX = 64-byte FIB : Z = found
+dx_find:
+	ld	b,SRCH
+	ld	c,F_FFIRST
+	call	BDOS
+	or	a
+	ret
+; DE = path of an open file : Z = it is the entry in dx_fib1 (same drive and first cluster)
+dx_same:
+	ld	ix,dx_fib2
+	call	dx_find
+	ret	nz
+	ld	hl,(dx_fib2+19)
+	ld	a,h
+	or	l
+	jr	z,dx_diff
+	ld	de,(dx_fib1+19)
+	sbc	hl,de
+	ret	nz
+	ld	a,(dx_fib1+25)
+	ld	hl,dx_fib2+25
+	cp	(hl)
+	ret
+dx_diff:
+	inc	a
+	ret
+
 ; ---------------------------------------------------------------- font
 font_open:
 	ld	hl,SELFPATH
@@ -282,7 +390,15 @@ fo4:	ld	a,(hl)
 	call	fo_try
 	ret	z
 fo5:	ld	de,fntname
-fo_try:	ld	a,1
+fo_try:	push	de
+	ld	l,e
+	ld	h,d
+	ld	de,fnpath
+	call	copy_z
+	ld	hl,0
+	ld	(hold_p),hl
+	pop	de
+	ld	a,1
 	ld	c,F_OPEN
 	call	BDOS
 	or	a
@@ -645,133 +761,6 @@ sx1:	ld	a,(hl)
 	ei
 	ret
 
-; ---------------------------------------------------------------- Esc = look at the DOS screen we started from (Esc again = back)
-; At start the DOS text screen (name table, up to 2047 bytes) is copied to VRAM 2C000h.  The cursor position is kept too.
-dos_grab:
-	ld	hl,(0F3DCh)
-	ld	(dos_cur),hl
-	xor	a
-	ld	(dos_ok),a
-	ld	a,(oldmode)
-	or	a
-	jr	z,dg0
-	cp	1
-	ret	nz
-	ld	hl,(0F3BDh)
-	ld	a,(0F3AFh)
-	jr	dg2
-dg0:	ld	hl,(0F3B3h)
-	ld	a,(0F3AEh)
-dg2:	ld	(dos_base),hl
-	ld	e,a
-	ld	d,0
-	ld	a,(0F3B1h)
-	or	a
-	ret	z
-	ld	b,a
-	ld	hl,0
-dg1:	add	hl,de
-	djnz	dg1
-	ld	a,h
-	cp	8
-	ret	nc
-	ld	(dos_len),hl
-	ld	hl,(dos_base)
-	ld	c,0
-	call	dos_rd
-	di
-	ld	c,21
-	xor	a
-	call	vr
-	ld	hl,0C000h
-	ld	c,2
-	call	dos_wr
-	di
-	ld	c,14
-	xor	a
-	call	vr
-	ld	c,21
-	ld	a,1
-	call	vr
-	ei
-	ld	a,1
-	ld	(dos_ok),a
-	ret
-; VRAM (C:HL) -> SECBUF, dos_len bytes
-dos_rd:	di
-	call	vrd
-	ld	hl,SECBUF
-	ld	bc,(dos_len)
-dr1:	in	a,(98h)
-	ld	(hl),a
-	inc	hl
-	dec	bc
-	ld	a,b
-	or	c
-	jr	nz,dr1
-	ei
-	ret
-; SECBUF -> VRAM (C:HL)
-dos_wr:	di
-	call	vwr
-	ld	hl,SECBUF
-	ld	bc,(dos_len)
-dw1:	ld	a,(hl)
-	out	(98h),a
-	inc	hl
-	dec	bc
-	ld	a,b
-	or	c
-	jr	nz,dw1
-	ei
-	ret
-k_dos:	ld	a,(dos_ok)
-	or	a
-	jp	z,kl0
-	ld	hl,0C000h
-	ld	c,2
-	call	dos_rd
-	call	scr_exit
-	ld	hl,(dos_base)
-	ld	c,0
-	call	dos_wr
-	ld	hl,(dos_cur)
-	ld	(0F3DCh),hl
-kdq1:	call	dkey
-	or	a
-	jr	nz,kdq3
-	ei
-	halt
-	jr	kdq1
-kdq3:	cp	1Bh
-	jr	nz,kdq1
-	call	dos_grab
-	ld	ix,pan0
-	ld	de,rn0
-	call	kd_cur
-	ld	ix,pan1
-	ld	de,rn1
-	call	kd_cur
-	ld	hl,tags
-	ld	de,tags+1
-	ld	bc,TAGSZ-1
-	xor	a
-	ld	(font_f),a
-	ld	(hl),a
-	ldir
-	ld	a,(fhd)
-	ld	b,a
-	xor	a
-	ld	de,0
-	ld	hl,4
-	ld	c,F_SEEK
-	call	BDOS
-	call	set_mode
-	call	font_load
-	call	scr_init
-	call	panels_read
-	call	draw_all
-	jp	kl0
 ; IX = panel, DE = rn : the name under the cursor (so the re-read finds it again)
 kd_cur:	xor	a
 	ld	(de),a
@@ -1509,8 +1498,8 @@ rd_good:
 	ld	hl,(dcnt)
 	ld	(ix+PS_COUNT),l
 	ld	(ix+PS_COUNT+1),h
-	call	sort_all
 	call	lfn_scan
+	call	sort_all
 rd_msgo:
 	ld	a,(rd_er)
 	or	a
@@ -1964,6 +1953,7 @@ dr_bg:	ld	a,b
 	ld	bc,PW-2
 	call	pitch
 	call	rcx
+	call	dr_mark			; selected file: cyan bar
 	call	pitch			; glyphs are 11 lines: centre them in the row
 	sub	PITCH
 	rra
@@ -1994,6 +1984,13 @@ dr_y2:
 	ld	hl,(rent)
 	ld	de,13
 	add	hl,de
+	bit	6,(hl)
+	jr	z,dr_c0
+	ld	a,1			; selected: every text of the row is dark
+	ld	(rdk),a
+dr_c0:	ld	hl,(rent)
+	ld	de,13
+	add	hl,de
 	ld	a,(hl)
 	and	10h
 	ld	(risd),a
@@ -2005,18 +2002,8 @@ dr_c1:	ld	b,a
 	or	a
 	jr	z,dr_c2
 	ld	b,C_DK
-dr_c2:	ld	hl,(rent)
-	ld	de,13
-	add	hl,de
-	bit	6,(hl)
-	ld	a,b
-	jr	z,dr_c3
-	ld	a,(rdk)
-	or	a
-	ld	a,b
-	jr	nz,dr_c3
-	ld	a,C_CY
-dr_c3:	ld	(rfg),a
+dr_c2:	ld	a,b
+	ld	(rfg),a
 	cp	C_TX			; a plain file (not a folder, not under the cursor): colour by its type
 	jr	nz,dr_c4
 	ld	hl,(rent)
@@ -2038,14 +2025,8 @@ dr_t1:	ld	a,(rdk)
 	or	a
 	jr	z,dr_t2
 	ld	b,C_DK
-dr_t2:	ld	hl,(rent)
-	ld	de,13
-	add	hl,de
-	bit	6,(hl)
-	ld	a,b
-	jr	z,dr_t3
-	ld	a,C_CY
-dr_t3:	ld	(fcol),a
+dr_t2:	ld	a,b
+	ld	(fcol),a
 	call	ixl_x
 	ld	de,4
 	add	hl,de
@@ -2135,6 +2116,40 @@ dr_d1:	ld	(tcol),a
 	call	putr
 	pop	ix
 dr_end:	ret
+
+; bar behind a selected file of row (ridx); (ry) is still the top of the row.  On the cursor row it is inset so
+; that the cursor colour frames it
+dr_mark:
+	call	ixl_cnt
+	ld	de,(ridx)
+	or	a
+	sbc	hl,de
+	ret	z
+	ret	c
+	call	ent_ptr
+	ld	de,13
+	add	hl,de
+	bit	6,(hl)
+	ret	z
+	ld	a,C_CY
+	ld	(fcol),a
+	call	ixl_x
+	ld	a,(rsel)
+	or	a
+	jr	nz,dm_c
+	inc	hl
+	ld	de,(ry)
+	ld	bc,PW-2
+	call	pitch
+	jp	rcx
+dm_c:	ld	de,8
+	add	hl,de
+	ld	de,(ry)
+	inc	de
+	ld	bc,PW-15
+	call	pitch
+	sub	2
+	jp	rcx
 
 ; HL = entry (8.3 name) : A = colour of the name (C_TX when the type is not in the table)
 ext_col:
@@ -2419,7 +2434,9 @@ ktab:	dw	k1,k2,k3,k4,k5,k6,k7,k8,k9,k10
 
 ; ---------------------------------------------------------------- keys
 key_loop:
-kl0:	call	fk_scan
+kl0:	xor	a
+	ld	(escup),a
+	call	fk_scan
 	or	a
 	jr	z,kl_d
 kl_fn:	cp	10
@@ -2444,7 +2461,9 @@ kl_fn:	cp	10
 	jp	z,k_view
 	cp	1
 	jp	z,k_help
-kl_d:	ld	e,0FFh
+kl_d:	call	escq		; Esc waiting behind other keys: they are all thrown away
+	jp	c,kl0
+	ld	e,0FFh
 	ld	c,F_DIRIO
 	call	BDOS
 	or	a
@@ -2459,8 +2478,8 @@ kl_d:	ld	e,0FFh
 kl_w:	ei
 	halt
 	jp	kl0
-kl_k:	cp	1Bh
-	jp	z,k_dos
+kl_k:	cp	1Bh		; Esc on the file list: nothing but an empty key buffer
+	jp	z,k_esc
 	cp	09h
 	jp	z,k_tab
 	cp	1Eh
@@ -2497,6 +2516,8 @@ kl_k:	cp	1Bh
 	jp	ovo
 kl_nv:	ld	(navk),a
 	jp	k_nav
+k_esc:	call	esc_fl
+	jp	kl0
 
 up_a:	cp	'a'
 	ret	c
@@ -2548,7 +2569,13 @@ dkeyl:	ld	(mlt),hl
 	ld	(mlt),hl
 	pop	af
 	ret
-dkey:	ld	a,(mqn)
+dkey:	call	esc_flag	; A = key (0 = none), flags by A
+	ret	nz
+	call	escq
+	jr	nc,dk9
+	or	a
+	ret
+dk9:	ld	a,(mqn)
 	or	a
 	jr	z,dk0
 	dec	a
@@ -2558,6 +2585,8 @@ dkey:	ld	a,(mqn)
 dk0:	ld	e,0FFh
 	ld	c,F_DIRIO
 	call	BDOS
+	cp	1Bh
+	call	z,esc_fl	; keys typed after Esc go too
 	or	a
 	ret	nz
 	ld	a,1
@@ -3096,6 +3125,97 @@ sprpat:
 	db	0DDh,0D0h,00Dh,0D4h,044h,0D0h,000h,000h
 	db	000h,000h,000h,0D4h,04Dh,0D0h,000h,000h
 
+; ---- Esc.  One Esc = back to the file list, whatever was typed before it.
+; C, A = 1Bh : an Esc was waiting in the BIOS key buffer (everything has been thrown away).  BC DE HL kept
+escq:	push	hl
+	ld	hl,(GETPNT)
+eq1:	ld	a,(PUTPNT)
+	cp	l
+	jr	z,eq9		; the buffer is 40 bytes of one page: the low byte is enough
+	ld	a,(hl)
+	cp	1Bh
+	jr	z,eq2
+	inc	hl
+	ld	a,l
+	cp	0FC18h and 0FFh
+	jr	nz,eq1
+	ld	hl,0FBF0h
+	jr	eq1
+eq9:	pop	hl
+	or	a
+	ret
+eq2:	pop	hl
+; empty the BIOS and DOS key buffers and the queued mouse moves -> C, A = 1Bh.  BC DE HL kept
+esc_fl:	push	bc
+	push	de
+	push	hl
+	call	kilbuf
+	ei
+	ld	b,40		; DOS may hold one typed-ahead character of its own
+ef1:	push	bc
+	ld	e,0FFh
+	ld	c,F_DIRIO
+	call	BDOS
+	pop	bc
+	or	a
+	jr	z,ef2
+	djnz	ef1
+ef2:	xor	a
+	ld	(mqn),a
+	pop	hl
+	pop	de
+	pop	bc
+	ld	a,1Bh
+	scf
+	ret
+; an inner screen was left by Esc: the screens above it read Esc too, down to the file list
+esc_up:	ld	a,1
+	ld	(escup),a
+	ret
+; NZ, A = 1Bh : that is in progress
+esc_flag:
+	ld	a,(escup)
+	or	a
+	ret	z
+	ld	a,1Bh
+	ret
+; editor: Esc acts here; drop what follows it and stop at its own question
+esc_new:
+	call	esc_fl
+	xor	a
+	ld	(escup),a
+	ret
+; after a program: wait (3 s at most) until no key is held, then empty the key buffers
+kb_flush:
+	ld	b,180
+kf1:	push	bc
+	ld	d,0		; matrix row
+kf2:	push	de
+	ld	a,d
+	call	snsmat
+	pop	de
+	ld	e,a
+	ld	a,d
+	cp	6		; row 6: Shift Ctrl Graph Caps Code do not count
+	ld	a,e
+	jr	nz,kf3
+	or	1Fh
+kf3:	inc	a
+	jr	nz,kf4		; something is down
+	inc	d
+	ld	a,d
+	cp	9
+	jr	c,kf2
+	pop	bc
+	jr	kf5
+kf4:	pop	bc
+	ei
+	halt
+	djnz	kf1
+kf5:	ei
+	halt
+	jp	esc_fl
+
 ; BIOS (main ROM) call helpers
 snsmat:	ld	iy,(0FCC0h)
 	ld	ix,0141h
@@ -3105,9 +3225,6 @@ kilbuf:	ld	iy,(0FCC0h)
 	jp	001Ch
 
 ; Hangul automaton helpers (moved out of slot 5)
-x_cho	equ	ES+218
-x_jung	equ	ES+219
-x_jong	equ	ES+220
 ex_fab:	ld	a,(hl)
 	cp	b
 	jr	nz,ex_fabn
@@ -3202,16 +3319,6 @@ ex_w3:	ld	a,h
 
 ; ---- menu line input Hangul (X86FC2 M35): the same automaton, writing EUC-KR into the line at (x_buf), its length at (x_lenp), max x_max
 x_kana	equ	0FCACh
-x_xon	equ	ES+216
-x_st	equ	ES+217
-x_c	equ	ES+221
-x_lo	equ	ES+100
-x_hi	equ	ES+102
-x_mid	equ	ES+104
-x_tg	equ	ES+106
-x_buf	equ	ES+108
-x_lenp	equ	ES+110
-x_max	equ	ES+112
 hx_key:	ld	c,a
 	and	0DFh
 	sub	'A'
@@ -3551,6 +3658,50 @@ es_x:	pop	hl
 	pop	af
 	ret
 es_ktab: db	1Ch,1Dh,1Eh,1Fh,0Bh,18h,10h,0Eh
+; ---- the viewer and the editor read the keyboard with BDOS, so an F key would type its string into them.
+; While they run the ten strings are empty and F3 is the one code 15h (find next).
+FNKSTR	equ	0F87Fh
+fk_hide:
+	ld	hl,FNKSTR
+	ld	de,fksv
+	ld	bc,160
+	ldir
+	ld	hl,FNKSTR
+	ld	de,FNKSTR+1
+	ld	bc,159
+	ld	(hl),0
+	ldir
+	ld	a,15h
+	ld	(FNKSTR+32),a
+	ret
+fk_show:
+	ld	hl,fksv
+	ld	de,FNKSTR
+	ld	bc,160
+	ldir
+	jp	kilbuf
+; highlight range of the marked block of the editor -> e_blo, e_bhi (none: FFFFh)
+es_blo	equ	ES+222
+es_bhi	equ	ES+125
+e_brng:	ld	hl,0FFFFh
+	ld	(es_blo),hl
+	ld	(es_bhi),hl
+	ld	a,(es_bf)
+	or	a
+	ret	z
+	ld	hl,(es_bm)
+	ld	de,(ES)
+	or	a
+	sbc	hl,de
+	jr	c,eg1
+	ld	(es_blo),de
+	ld	hl,(es_bm)
+	ld	(es_bhi),hl
+	ret
+eg1:	ld	hl,(es_bm)
+	ld	(es_blo),hl
+	ld	(es_bhi),de
+	ret
 ; ---- editor undo / redo.  The log lives in VRAM 38000h..3FFFFh (page 3, offsets 0..7FFFh here), a stack of records
 ;   L(2) pos(2) rl(2) il(2) R(rl) I(il) L(2)   undo = remove I at pos, put R back ; redo = the other way round
 ;   ul_top = end of the undo part, ul_end = end of the redo part.  A new change drops the redo part.
@@ -5024,20 +5175,38 @@ ml_t:	ld	(ix+PS_TOP),l
 	ld	(ix+PS_TOP+1),h
 	ret
 
+; Entries are sorted by the name on screen: the long name (UCS-2, so Hangul is in ga-na-da order) when there is one,
+; else the 8.3 name (EUC-KR Hangul is turned into the same code); ASCII case is ignored.  A list of entry numbers is
+; sorted (binary insertion, stable), then entries and long names are moved once.  SECBUF is free here (lfn_scan done).
+SORD	equ	SECBUF		; 188 bytes: entry numbers in sorted order
+SAI	equ	SECBUF+188	; 2: entry number being compared (high byte 0)
+SKEY	equ	SECBUF+192	; 64: upper-case name of the entry being inserted
+SNAM	equ	SECBUF+256	; 64: long names on the move
+SNAM2	equ	SECBUF+320
+s_x	equ	s_n+1
+s_mid	equ	s_i+1
 sort_all:
-	ld	a,(smode)
-	ld	(s_mode),a
-	ld	hl,(dbase)
-	ld	bc,(dn)
-	ld	a,b
-	or	c
+	ld	a,(dcnt)
+	or	a
+	ret	z
+	ld	b,a
+	ld	hl,SORD
+	xor	a
+sa_i:	ld	(hl),a
+	inc	hl
+	inc	a
+	djnz	sa_i
+	ld	a,(dn)
+	or	a
 	jr	z,sa_f
+	ld	c,a			; B = first folder, C = count (".." stays on top)
+	ld	b,0
+	ld	hl,(dbase)
 	ld	a,(hl)
 	cp	'.'
 	jr	nz,sa_d
-	ld	de,ESZ
-	add	hl,de
-	dec	bc
+	inc	b
+	dec	c
 sa_d:	ld	a,(smode)
 	cp	3
 	jr	z,sa_d2
@@ -5046,106 +5215,276 @@ sa_d2:	ld	(s_mode),a
 	call	sort_rng
 sa_f:	ld	a,(smode)
 	ld	(s_mode),a
-	ld	hl,(dcnt)
-	ld	de,(dn)
-	or	a
-	sbc	hl,de
-	push	hl
-	ld	hl,(dbase)
-	ld	(s_base),hl
-	call	s_ptr
-	pop	bc
+	ld	a,(dn)
+	ld	b,a
+	ld	a,(dcnt)
+	sub	b
+	ld	c,a
+	call	sort_rng
+	jp	sort_mv
 
-; HL = first entry, BC = count : binary insertion sort (stable, same order as plain insertion sort)
+; sort SORD[B .. B+C-1]
 sort_rng:
+	ld	a,c
+	cp	2
+	ret	c
+	ld	(s_n),a
+	ld	e,b
+	ld	d,0
+	ld	hl,SORD
+	add	hl,de
 	ld	(s_base),hl
-	ld	(s_n),bc
-	ld	de,1
-	ld	(s_i),de
-sr_i:	ld	hl,(s_i)
-	ld	de,(s_n)
-	or	a
-	sbc	hl,de
+	ld	a,1
+	ld	(s_i),a
+sr_i:	ld	a,(s_i)
+	ld	hl,s_n
+	cp	(hl)
 	ret	nc
-	ld	de,(s_i)
-	call	s_ptr
+	call	sr_ptr
+	ld	a,(hl)
+	ld	(s_x),a
+	call	mk_key
+	xor	a
+	ld	(s_j),a			; lo
+	ld	a,(s_i)
+	ld	(s_pj),a		; hi
+sr_b:	ld	a,(s_pj)
+	ld	hl,s_j
+	sub	(hl)
+	jr	z,sr_ins
+	srl	a
+	add	a,(hl)
+	ld	(s_mid),a
+	call	sr_ptr
+	ld	a,(hl)
+	call	s_gt
+	ld	a,(s_mid)
+	jr	nc,sr_lo
+	ld	(s_pj),a
+	jr	sr_b
+sr_lo:	inc	a
+	ld	(s_j),a
+	jr	sr_b
+sr_ins:	ld	a,(s_i)
+	ld	hl,s_j
+	sub	(hl)
+	jr	z,sr_put
+	ld	c,a
+	ld	b,0
+	ld	a,(s_i)
+	call	sr_ptr
+	ld	d,h
+	ld	e,l
+	dec	hl
+	lddr
+sr_put:	ld	a,(s_j)
+	call	sr_ptr
+	ld	a,(s_x)
+	ld	(hl),a
+	ld	hl,s_i
+	inc	(hl)
+	jr	sr_i
+sr_ptr:	ld	e,a			; A = position -> HL = s_base + A
+	ld	d,0
+	ld	hl,(s_base)
+	add	hl,de
+	ret
+
+; A = entry number -> stmp = copy of the entry, SKEY = its name
+mk_key:	ld	l,a
+	ld	h,0
+	push	hl
+	call	dr_ptr
 	ld	de,stmp
 	ld	bc,ESZ
 	ldir
-	ld	hl,0
-	ld	(s_j),hl
-	ld	hl,(s_i)
-	ld	(s_pj),hl
-sr_b:	ld	hl,(s_j)
-	ld	de,(s_pj)
+	pop	de
+	ld	a,(stmp+13)
+	rla
+	jr	nc,mk_s
+	call	lf_vaddr
+	di
+	call	vrd
+	ld	hl,SKEY
+	ld	b,31
+mk_l:	in	a,(98h)
+	ld	e,a
+	in	a,(98h)
+	ld	d,a
+	call	up16
+	ld	(hl),e
+	inc	hl
+	ld	(hl),d
+	inc	hl
+	djnz	mk_l
+	ld	(hl),b
+	inc	hl
+	ld	(hl),b
+	ei
+	ret
+mk_s:	ld	hl,stmp
+	ld	bc,SKEY
+mk_s1:	call	s_char
+	ld	a,e
+	ld	(bc),a
+	inc	bc
+	ld	a,d
+	ld	(bc),a
+	inc	bc
+	or	e
+	jr	nz,mk_s1
+	ret
+
+up16:	ld	a,d			; DE = UCS-2 char -> upper case
 	or	a
-	sbc	hl,de
-	jr	nc,sr_ins
-	ld	hl,(s_j)
-	add	hl,de
-	srl	h
-	rr	l
-	push	hl
-	ex	de,hl
-	call	s_ptr
-	ld	de,stmp
-	call	s_gt
-	pop	hl
-	jr	nc,sr_lo
-	ld	(s_pj),hl
-	jr	sr_b
-sr_lo:	inc	hl
-	ld	(s_j),hl
-	jr	sr_b
-sr_ins:	ld	hl,(s_i)
-	ld	de,(s_j)
+	ret	nz
+	ld	a,e
+	call	up_a
+	ld	e,a
+	ret
+
+; HL = 8.3 name -> DE = next char as upper-case UCS-2 (0 = end), HL advanced
+s_char:	push	bc
+	ld	de,0
+	call	getch
 	or	a
-	sbc	hl,de
-	jr	z,sr_put
-	ld	d,h
-	ld	e,l
-	add	hl,hl
-	add	hl,hl
-	add	hl,de
-	add	hl,hl
-	add	hl,hl
-	ld	b,h
-	ld	c,l
-	ld	de,(s_i)
-	call	s_ptr
-	push	hl
-	ld	de,ESZ-1
-	add	hl,de
-	ex	de,hl
-	pop	hl
+	jr	z,sc_r
+	cp	2
+	jr	z,sc_h
+	ld	a,b
+	add	a,20h
+	call	up_a
+	ld	e,a
+	ld	d,0
+	jr	sc_r
+sc_h:	ld	a,d
+	add	a,0ACh
+	ld	d,a
+sc_r:	pop	bc
+	ret
+
+; DE = char of the listed name, HL -> key char : Z = same, go on ; NZ = decided (carry = key comes first)
+cmpc:	inc	hl
+	ld	a,(hl)
+	cp	d
+	ret	nz
 	dec	hl
-	lddr
-sr_put:	ld	de,(s_j)
-	call	s_ptr
+	ld	a,(hl)
+	cp	e
+	ret	nz
+	inc	hl
+	inc	hl
+	ld	a,d
+	or	e
+	jr	z,cm_e
+	xor	a
+	ret
+cm_e:	or	1
+	ret
+
+; move entries and long names into the order of SORD (one cycle of the permutation at a time)
+sort_mv:
+	xor	a
+sm_l:	ld	(s_i),a
+	ld	hl,dcnt
+	cp	(hl)
+	ret	nc
+	ld	e,a
+	ld	d,0
+	ld	hl,SORD
+	add	hl,de
+	cp	(hl)
+	jr	z,sm_nx
+	ld	(s_j),a
+	call	en_ptr
+	ld	de,stmp
+	ld	bc,ESZ
+	ldir
+	ld	a,(s_i)
+	ld	de,SNAM
+	call	nm_rd
+sm_c:	ld	a,(s_j)
+	ld	e,a
+	ld	d,0
+	ld	hl,SORD
+	add	hl,de
+	ld	b,(hl)			; k = where entry j comes from
+	ld	(hl),a
+	ld	a,(s_i)
+	cp	b
+	jr	z,sm_e
+	ld	a,b
+	ld	(s_mid),a
+	call	en_ptr
+	push	hl
+	ld	a,(s_j)
+	call	en_ptr
+	ex	de,hl
+	pop	hl
+	ld	bc,ESZ
+	ldir
+	ld	a,(s_mid)
+	ld	de,SNAM2
+	call	nm_rd
+	ld	a,(s_j)
+	ld	de,SNAM2
+	call	nm_wr
+	ld	a,(s_mid)
+	ld	(s_j),a
+	jr	sm_c
+sm_e:	ld	a,(s_j)
+	call	en_ptr
 	ex	de,hl
 	ld	hl,stmp
 	ld	bc,ESZ
 	ldir
-	ld	hl,(s_i)
+	ld	a,(s_j)
+	ld	de,SNAM
+	call	nm_wr
+sm_nx:	ld	a,(s_i)
+	inc	a
+	jp	sm_l
+en_ptr:	ld	l,a			; A = entry number -> HL = entry
+	ld	h,0
+	jp	dr_ptr
+; A = entry number, DE = 64 byte buffer : long name VRAM <-> buffer
+nm_rd:	push	de
+	ld	e,a
+	ld	d,0
+	call	lf_vaddr
+	di
+	call	vrd
+	pop	hl
+	ld	b,64
+nr_l:	in	a,(98h)
+	ld	(hl),a
 	inc	hl
-	ld	(s_i),hl
-	jp	sr_i
-
-; DE = index -> HL = s_base + DE*20
-s_ptr:	ld	h,d
-	ld	l,e
-	add	hl,hl
-	add	hl,hl
-	add	hl,de
-	add	hl,hl
-	add	hl,hl
-	ld	de,(s_base)
-	add	hl,de
+	djnz	nr_l
+	ei
+	ret
+nm_wr:	push	de
+	ld	e,a
+	ld	d,0
+	call	lf_vaddr
+	di
+	call	vwr
+	pop	hl
+	ld	b,64
+nw_l:	ld	a,(hl)
+	out	(98h),a
+	inc	hl
+	djnz	nw_l
+	ei
 	ret
 
-; HL = entry A, DE = entry B : carry = A must come after B
-s_gt:	ld	(s_a),hl
-	ld	(s_b),de
+; A = entry number, stmp = the entry being inserted : carry = entry A comes after it
+s_gt:	ld	l,a
+	ld	h,0
+	ld	(SAI),hl
+	call	dr_ptr
+	ld	(s_a),hl
+	ld	hl,stmp
+	ld	(s_b),hl
 	ld	a,(s_mode)
 	cp	2
 	jr	z,sg_size
@@ -5164,7 +5503,36 @@ s_gt:	ld	(s_a),hl
 	ret	nz
 sg_name:
 	ld	hl,(s_a)
-	ld	de,(s_b)
+	ld	de,13
+	add	hl,de
+	bit	7,(hl)
+	jr	z,gn_s
+	ld	de,(SAI)
+	call	lf_vaddr
+	di
+	call	vrd
+	ld	hl,SKEY
+gn_l:	in	a,(98h)
+	ld	e,a
+	in	a,(98h)
+	ld	d,a
+	call	up16
+	call	cmpc
+	jr	z,gn_l
+	ei
+	ret
+gn_s:	ld	hl,(s_a)
+	ld	bc,SKEY
+gn_s1:	call	s_char
+	push	hl
+	ld	h,b
+	ld	l,c
+	call	cmpc
+	ld	b,h
+	ld	c,l
+	pop	hl
+	jr	z,gn_s1
+	ret
 s_str:	ld	a,(de)
 	cp	(hl)
 	ret	nz
@@ -5251,7 +5619,7 @@ cf_l:	call	dkey
 cf_k:	cp	0Dh
 	ret	z
 	cp	1Bh
-	jr	z,cf_no
+	jr	z,cf_es
 	ld	b,a
 	ld	a,(hintp)
 	cp	s_okh and 0FFh
@@ -5262,6 +5630,8 @@ cf_k:	cp	0Dh
 	ret	z
 cf_no:	or	1
 	ret
+cf_es:	call	esc_up
+	jr	cf_no
 cf_draw:
 	call	box_frame
 	ld	hl,(cfn)
@@ -5438,7 +5808,7 @@ rg_np:	ld	hl,SELFPATH
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jp	nz,rg_bad
 	ld	a,b
@@ -5607,6 +5977,7 @@ rp_ok:	pop	hl
 ; run state: env X2 = "ab|path0|name0|path1|name1|" (set when a program was started)
 restore_state:
 	xor	a
+	ld	(rs_ret),a
 	ld	(rn0),a
 	ld	(rn1),a
 	ld	hl,envn_x2
@@ -5623,6 +5994,8 @@ restore_state:
 	ld	a,'2'
 	jp	del_bat
 rs_have:
+	ld	a,1
+	ld	(rs_ret),a
 	call	ini_lists
 	ld	a,(ENVBUF)
 	sub	'0'
@@ -5664,7 +6037,7 @@ rs_have:
 	jr	z,rs_nt
 	ld	de,ENVBUF
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 	ld	hl,envn_xt
 	ld	de,rs_empty
 	ld	c,F_SENV
@@ -5704,7 +6077,7 @@ del_bat:
 	call	run_path
 	ld	de,BATBUF
 	ld	c,F_DELETE
-	jp	BDOS
+	jp	dosx
 
 ; ---------------------------------------------------------------- F6 rename
 ; ---------------------------------------------------------------- F5 BASIC
@@ -5788,7 +6161,7 @@ fb_dd:	ld	a,26
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	nz,fb_bad
 	ld	a,b
@@ -6279,7 +6652,9 @@ nm_f0:	ld	b,3
 	jr	ovf
 k_mkdir:	ld	b,0
 	jr	ovn
-k_ren:	ld	b,1
+k_ren:	ld	b,4
+	jr	ovf
+nm_f6:	ld	b,1
 	jr	ovn
 nm_f9:	ld	b,2
 ovn:	ld	a,8
@@ -6296,7 +6671,8 @@ op_edit:	jr	k_edit
 ed_gsv:	ld	b,1
 	ld	a,10
 	jp	ov_go
-ed_gmain:	ld	b,0
+ed_gmain:	call	fk_hide
+	ld	b,0
 	ld	a,5
 	jp	ov_go
 ed_gback:	ld	b,1
@@ -6716,10 +7092,8 @@ navk	equ	ov_cur+3
 tpl	equ	ov_cur+4
 tpt	equ	ov_cur+5
 tpb	equ	ov_cur+7
-dos_ok	equ	ov_cur+10
-dos_len	equ	ov_cur+11
-dos_cur	equ	ov_cur+13
-dos_base	equ	ov_cur+15
+rs_ret	equ	ov_cur+10	; 1 = started again after running a program
+escup	equ	ov_cur+11	; 1 = Esc: every screen between here and the file list closes
 hist	equ	ov_cur+22
 mx	equ	hist+432
 my	equ	mx+2
@@ -6747,10 +7121,36 @@ kd_er	equ	gp1+68		; last disk error code
 rd_er	equ	kd_er+1
 rd_msg	equ	rd_er+1		; 64 bytes: DOS error text
 ulv	equ	rd_msg+64	; 24 bytes: editor undo log variables
-OVBASE	equ	ulv+24
+fksv	equ	ulv+24		; 160 bytes: the F key strings while the viewer / editor run
+hold_p	equ	fksv+160	; dosx: path of the second open file (0 = none) and where its handle is kept
+hold_h	equ	hold_p+2
+dx_a	equ	hold_h+2
+dx_bc	equ	dx_a+1
+dx_de	equ	dx_bc+2
+dx_hl	equ	dx_de+2
+dx_ix	equ	dx_hl+2
+fnpath	equ	dx_ix+2		; 80: how the font was opened
+dx_fib1	equ	fnpath+80	; 64
+dx_fib2	equ	dx_fib1+64	; 64
+OVBASE	equ	dx_fib2+64
 OVSZ	equ	4096
 VBUF	equ	OVBASE+OVSZ
 VBSZ	equ	4096
+; Hangul automaton variables shared with slot 5 (hk_cho.. = EV+218..). Must stay BELOW VBUF / VBSZ: pasmo takes the
+; value of a forward equ chain as 0, which broke Hangul typing in the editor (M35, fixed M37).
+x_cho	equ	VBUF+VBSZ+218
+x_jung	equ	VBUF+VBSZ+219
+x_jong	equ	VBUF+VBSZ+220
+x_xon	equ	VBUF+VBSZ+216
+x_st	equ	VBUF+VBSZ+217
+x_c	equ	VBUF+VBSZ+221
+x_lo	equ	VBUF+VBSZ+100
+x_hi	equ	VBUF+VBSZ+102
+x_mid	equ	VBUF+VBSZ+104
+x_tg	equ	VBUF+VBSZ+106
+x_buf	equ	VBUF+VBSZ+108
+x_lenp	equ	VBUF+VBSZ+110
+x_max	equ	VBUF+VBSZ+112
 ; SECBUF (2048): lower 1024 = sector/batch/BASIC text; upper half = run buffers (idle during copy) / copy buffer
 CPBUF	equ	SECBUF
 CPBIG	equ	VBUF+VBSZ+448	; file-copy buffer = AV area after the 448-byte variables (idle during a file copy). May pass B000h: HB is only used inside BASIC

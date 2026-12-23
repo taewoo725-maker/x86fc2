@@ -61,12 +61,22 @@ or1:	ld	a,(hl)
 	jr	nz,or2
 	ld	a,(hl)
 	call	up_a
+	ld	c,a
 	cp	'S'
+	jr	z,o_pct
+	cp	'F'
 	ld	a,'%'
 	jr	nz,or2
-	inc	hl
+o_pct:	inc	hl
 	push	hl
-	ld	hl,oa_path
+	call	oa_dot			; HL = the '.' of the file name (or the end)
+	ld	a,c
+	ld	c,(hl)
+	push	hl
+	cp	'F'
+	jr	nz,o_pc2
+	ld	(hl),0			; %f = the path without the extension
+o_pc2:	ld	hl,oa_path
 or3:	ld	a,(hl)
 	or	a
 	jr	z,or4
@@ -75,6 +85,8 @@ or3:	ld	a,(hl)
 	inc	de
 	djnz	or3
 or4:	pop	hl
+	ld	(hl),c
+	pop	hl
 	jr	or1
 or2:	ld	(de),a
 	inc	de
@@ -96,6 +108,29 @@ or5:	ld	a,(hl)
 or6:	xor	a
 	ld	(rg_dir),a
 	jp	rg_sh
+
+; HL -> the last '.' of the name in oa_path, or its closing 0
+oa_dot:	push	de
+	ld	hl,oa_path
+	ld	de,0
+odt1:	ld	a,(hl)
+	or	a
+	jr	z,odt4
+	cp	'\'
+	jr	nz,odt2
+	ld	de,0
+odt2:	cp	'.'
+	jr	nz,odt3
+	ld	e,l
+	ld	d,h
+odt3:	inc	hl
+	jr	odt1
+odt4:	ld	a,d
+	or	e
+	jr	z,odt5
+	ex	de,hl
+odt5:	pop	de
+	ret
 
 ; Ctrl+Enter : the command line starts with the name under the cursor
 k_cmdi:	ld	a,1
@@ -183,7 +218,7 @@ kc4:	call	oa_hst
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	nz,kc7
 	ld	a,b
@@ -658,12 +693,12 @@ oa_draw:
 	ld	hl,o_t1
 	ld	a,(oa_mg)
 	or	a
-	jr	z,od1
+	jr	z,oq1
 	ld	hl,o_t2
-od1:	call	box_frame
+oq1:	call	box_frame
 	ld	a,(oa_n)
 	or	a
-	jr	nz,od2
+	jr	nz,oq2
 	ld	a,C_CO
 	ld	(tcol),a
 	ld	hl,106
@@ -672,11 +707,11 @@ od1:	call	box_frame
 	ld	(ty),hl
 	ld	hl,o_none
 	jp	puts
-od2:	xor	a
+oq2:	xor	a
 	ld	(oa_i),a
 	ld	hl,88
 	ld	(oa_y),hl
-od3:	ld	a,(oa_top)
+oq3:	ld	a,(oa_top)
 	ld	hl,oa_i
 	add	a,(hl)
 	ld	(oa_il),a
@@ -687,7 +722,7 @@ od3:	ld	a,(oa_top)
 	cp	(hl)
 	ld	a,C_TX
 	ld	(tcol),a
-	jr	nz,od4
+	jr	nz,oq4
 	ld	a,C_AC
 	ld	(fcol),a
 	ld	hl,100
@@ -697,7 +732,7 @@ od3:	ld	a,(oa_top)
 	call	rcx
 	ld	a,C_DK
 	ld	(tcol),a
-od4:	ld	hl,106
+oq4:	ld	hl,106
 	ld	(tx),hl
 	ld	hl,(oa_y)
 	ld	(ty),hl
@@ -712,7 +747,7 @@ od6:	ld	hl,(oa_y)
 	inc	(hl)
 	ld	a,(hl)
 	cp	3
-	jr	nz,od3
+	jr	nz,oq3
 	ret
 
 ; ---------------------------------------------------------------- one text line (ASCII) -> oa_in ; C = cancelled
@@ -759,6 +794,7 @@ oi_k:	call	dkey
 	jr	oi_k
 oi_g:	cp	1Bh
 	jr	nz,oi_1
+	call	esc_up
 	scf
 	ret
 oi_1:	cp	0Dh
@@ -929,7 +965,7 @@ ow_x:	push	hl
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	pop	hl
 	or	a
 	ret	nz
@@ -988,6 +1024,7 @@ pf_k:	ld	hl,pf_mlt
 	jr	pf_k
 pf_g:	cp	1Bh
 	jr	nz,pf_1
+	call	esc_up
 	scf
 	ret
 pf_1:	cp	0Dh

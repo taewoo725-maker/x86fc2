@@ -54,6 +54,10 @@ ko_f:	ld	a,b
 	jp	msg_end
 ko_o:	ld	a,b
 	ld	(a_h),a
+	ld	hl,a_h
+	ld	(hold_h),hl
+	ld	hl,a_path
+	ld	(hold_p),hl
 	xor	a
 	ld	(a_n),a
 	ld	(a_sel),a
@@ -226,6 +230,8 @@ ar_esc:	call	kilbuf
 	call	reread
 	jp	draw_all_k
 ar_close:
+	ld	hl,0
+	ld	(hold_p),hl
 	ld	a,(a_h)
 	ld	b,a
 	ld	c,F_CLOSE
@@ -352,14 +358,15 @@ ar_nx:	ld	a,(a_xi)
 ax_dn:	ld	hl,a_msgok
 	ld	(a_msg),hl
 	jp	ar_dr0
-ax_go:	ld	a,7
+ax_go:	call	escq
+	jr	c,ax_ab
+	ld	a,7
 	call	snsmat
-	and	20h
+	and	4			; Esc (was 20h = the BS key)
 	jr	nz,ax_g2
-	call	kilbuf
-	ld	hl,a_msgab
-	ld	(a_msg),hl
-	jp	ar_dr0
+ax_ab:	ld	hl,s_abort		; aborted: back to the file list, with the notice
+	ld	(msgp),hl
+	jp	ar_esc
 ax_g2:	ld	a,(a_xi)
 	call	ar_rec
 	ld	(a_cur),hl
@@ -430,9 +437,7 @@ ax8:	call	dkey
 	jr	ax8
 ax9:	cp	1Bh
 	jr	nz,axa
-	ld	hl,a_msgab
-	ld	(a_msg),hl
-	jp	ar_dr0
+	jp	ax_ab
 axa:	call	up_a
 	cp	'N'
 	jr	nz,axb
@@ -449,12 +454,12 @@ axc:	cp	'Y'
 	jr	nz,ax8
 ax7:	ld	de,a_dst
 	ld	c,F_DELETE
-	call	BDOS
+	call	dosx
 ax6:	ld	de,a_dst
 	xor	a
 	ld	b,0
 	ld	c,F_CREATE
-	call	BDOS
+	call	dosx
 	or	a
 	jr	z,ax5
 	ld	hl,a_msgwr
@@ -659,7 +664,7 @@ ar_fin:	ld	a,(a_res)
 	ld	b,a
 	ld	a,1
 	ld	c,F_HFTIME
-	call	BDOS
+	call	dosx
 af0:	ld	a,(a_oh)
 	ld	b,a
 	ld	c,F_CLOSE

@@ -6,7 +6,7 @@ ND="/mnt/h/msx/####USB X86MSX/nextordos/NEXTORDOS2"
 rm -rf $W/root; mkdir -p $W/root
 cp -r $HOME/t/m_a1gt/Machines $W/root/
 printf '[State]\nMachine=MSXturboR - Panasonic FS-A1GT\nLanguage=ko\nResume=0\nResume2=0\n' > $W/root/x86msx.ini
-R="/mnt/h/msx/X86MSX_USB_백업_20261204/Machines/Shared Roms/X86-VHD-Nextor.rom"; [ -f "$R" ] || R="/mnt/h/msx/NEWmsx/X86MSX_USB/Machines/Shared Roms/X86-VHD-Nextor.rom"
+R="$HOME/t/m_a1wx/Machines/Shared Roms/X86-VHD-Nextor.rom"   # WSL 안의 사본 (USB·NEWmsx 를 읽지 않음)
 cp "$R" "$W/root/Machines/Shared Roms/"
 V="$W/root/Storage Device/VMFolder/NEXTOR2"
 mkdir -p "$V/MYPRO/X86FC2" "$V/TESTDIR/SUB1" "$V/OTHER"

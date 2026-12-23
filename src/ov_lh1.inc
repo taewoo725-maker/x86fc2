@@ -142,18 +142,18 @@ hi2:	ld	hl,(hx_i)
 	ld	hl,0
 	ld	(H1P+626*2),hl
 	ret
-; HL = index -> HL = address in freq / prnt / son
-h_af:	add	hl,hl
+; HL = index -> HL = address in freq / prnt / son (DE is kept: the callers hold the value to store there)
+h_af:	push	de
 	ld	de,H1F
-	add	hl,de
-	ret
-h_ap:	add	hl,hl
+	jr	h_ad
+h_ap:	push	de
 	ld	de,H1P
-	add	hl,de
-	ret
-h_as:	add	hl,hl
+	jr	h_ad
+h_as:	push	de
 	ld	de,H1S
+h_ad:	add	hl,hl
 	add	hl,de
+	pop	de
 	ret
 h_rf:	call	h_af
 	jr	h_rd
